@@ -32,6 +32,13 @@ pnpm-debug.log*
 
 # Local assistant/tool folders
 .claude/
+.agents/
+skills-lock.json
+CLAUDE.md
+docs/agents/
+
+# Local issue tracker — specs and tickets live here (docs/agents/issue-tracker.md)
+.scratch/
 
 # Personal notes — anything suffixed .local.md is private to the maintainer
 *.local.md
