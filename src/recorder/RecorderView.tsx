@@ -463,6 +463,7 @@ export function RecorderView({ onExit, onOpenInEditor }: Props) {
                 label="Camera"
                 kind="video"
                 className="min-w-0"
+                mirrored
               />
               {previewDeviceId && (
                 <PhonePreviewTile

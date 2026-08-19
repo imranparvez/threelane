@@ -8,13 +8,29 @@ interface Props {
   kind: 'video' | 'audio';
   muted?: boolean;
   className?: string;
+  /**
+   * Flip the video horizontally so the tile reads like a mirror — what you
+   * see matches the way you'd move in front of a real one. Preview only:
+   * the recorded stream, the editor preview and the exporter all keep the
+   * camera's true orientation, so what you record is what you ship. The
+   * mismatch between this tile and the editor is deliberate; don't "fix"
+   * it by mirroring the recording or the compositor.
+   */
+  mirrored?: boolean;
 }
 
 /**
  * Shows a live preview of a MediaStream. Audio-only streams render a mic
  * level meter instead of a black video tile.
  */
-export function PreviewTile({ stream, label, kind, muted = true, className }: Props) {
+export function PreviewTile({
+  stream,
+  label,
+  kind,
+  muted = true,
+  className,
+  mirrored = false,
+}: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
@@ -41,7 +57,10 @@ export function PreviewTile({ stream, label, kind, muted = true, className }: Pr
             autoPlay
             playsInline
             muted={muted}
-            className="absolute inset-0 w-full h-full object-contain bg-black"
+            className={cn(
+              'absolute inset-0 w-full h-full object-contain bg-black',
+              mirrored && '-scale-x-100',
+            )}
           />
         ) : (
           <EmptyState icon={<VideoOff className="size-7" />} text="No video source" />
