@@ -1,3 +1,4 @@
+import { MOTION_BLUR_SAMPLES } from '@shared/zoom';
 import type {
   BubbleCorner,
   CanvasSize,
@@ -13,6 +14,11 @@ import type {
  *
  * Keep this deterministic — same inputs, same output. Used by both the
  * on-screen preview and the ffmpeg export (via an equivalent filter graph).
+ *
+ * `screenBlurSpread` is motion blur on the screen layer and on nothing
+ * else: the webcam bubble is not moving, so smearing it would be
+ * inventing motion that isn't there. The cursor overlay and the captions
+ * stay sharp for free, because the caller draws them after this returns.
  */
 
 export interface CompositeSources {
@@ -89,7 +95,7 @@ export function computeDrawRect(
   };
 }
 
-function drawWithTransform(
+function drawSample(
   ctx: CanvasRenderingContext2D,
   v: HTMLVideoElement,
   tx: number,
@@ -103,6 +109,56 @@ function drawWithTransform(
   ctx.drawImage(v, r.sx, r.sy, r.sw, r.sh, r.dx, r.dy, r.dw, r.dh);
 }
 
+/**
+ * Draw a source into its rect, optionally smeared by `blurSpread` — the
+ * relative scale change over the step just taken, from `@shared/zoom`.
+ *
+ * Zero is the overwhelmingly common case and costs exactly what it
+ * always did: one `drawImage`. Otherwise the frame is accumulated
+ * `MOTION_BLUR_SAMPLES` times back across that step, which smears it
+ * radially outward from the zoom centre because zoom is the only thing
+ * varying between samples. Interpolating the pan across the samples too
+ * would drag the smear sideways into a directional streak, which is not
+ * what a screen being scaled looks like.
+ *
+ * Additively, and this is the part that is easy to get wrong: six draws
+ * at 1/6 alpha under the default source-over leave the frame at
+ * 1 - (5/6)^6, about two thirds brightness, because each draw only
+ * covers a sixth of what is left rather than a sixth of the total.
+ * Adding instead makes the six weights sum to exactly one, so the result
+ * is the box average of the step, which is the same average `tmix` takes
+ * and so the same picture the export is to arrive at by resampling.
+ * Safe here only because the screen is the first thing drawn in every
+ * branch that blurs, over the black fill and nothing else — a layer
+ * underneath it would be added to rather than covered.
+ */
+function drawWithTransform(
+  ctx: CanvasRenderingContext2D,
+  v: HTMLVideoElement,
+  tx: number,
+  ty: number,
+  tw: number,
+  th: number,
+  t: SourceTransform,
+  blurSpread = 0,
+) {
+  if (blurSpread === 0) {
+    drawSample(ctx, v, tx, ty, tw, th, t);
+    return;
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 1 / MOTION_BLUR_SAMPLES;
+  for (let i = 0; i < MOTION_BLUR_SAMPLES; i++) {
+    // i = 0 is where the screen is now; the rest walk back across the
+    // step, which is behind it whichever way it is travelling — the
+    // sign of the spread carries that.
+    const scale = 1 - blurSpread * (i / (MOTION_BLUR_SAMPLES - 1));
+    drawSample(ctx, v, tx, ty, tw, th, { ...t, zoom: t.zoom * scale });
+  }
+  ctx.restore();
+}
+
 export function composite(
   ctx: CanvasRenderingContext2D,
   canvas: CanvasSize,
@@ -112,6 +168,7 @@ export function composite(
   sources: CompositeSources,
   screenT: SourceTransform,
   camT: SourceTransform,
+  screenBlurSpread: number,
 ) {
   const { width: W, height: H } = canvas;
   ctx.fillStyle = '#000';
@@ -128,7 +185,8 @@ export function composite(
 
   switch (layout) {
     case 'screen-only':
-      if (screen) drawWithTransform(ctx, screen, 0, 0, W, H, screenT);
+      if (screen)
+        drawWithTransform(ctx, screen, 0, 0, W, H, screenT, screenBlurSpread);
       break;
     case 'cam-only':
       if (cam) drawWithTransform(ctx, cam, 0, 0, W, H, camT);
@@ -140,17 +198,20 @@ export function composite(
     case 'split-horizontal': {
       if (isPortrait) {
         const h = H / 2;
-        if (screen) drawWithTransform(ctx, screen, 0, 0, W, h, screenT);
+        if (screen)
+          drawWithTransform(ctx, screen, 0, 0, W, h, screenT, screenBlurSpread);
         if (secondaryEl) drawWithTransform(ctx, secondaryEl, 0, h, W, h, camT);
       } else {
         const w = W / 2;
-        if (screen) drawWithTransform(ctx, screen, 0, 0, w, H, screenT);
+        if (screen)
+          drawWithTransform(ctx, screen, 0, 0, w, H, screenT, screenBlurSpread);
         if (secondaryEl) drawWithTransform(ctx, secondaryEl, w, 0, w, H, camT);
       }
       break;
     }
     case 'screen-with-bubble': {
-      if (screen) drawWithTransform(ctx, screen, 0, 0, W, H, screenT);
+      if (screen)
+        drawWithTransform(ctx, screen, 0, 0, W, H, screenT, screenBlurSpread);
       if (secondaryEl) {
         const longSide = Math.min(W, H) * BUBBLE_SIZE_RATIO;
         const margin = Math.min(W, H) * BUBBLE_MARGIN_RATIO;

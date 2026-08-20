@@ -29,6 +29,57 @@ export function easeInOutCubic(t: number): number {
 }
 
 /**
+ * How fast that curve is moving at `t` — its derivative, in movement per
+ * unit of progress. Peaks at exactly 3 at the midpoint and falls to zero
+ * at both ends, which is what makes the motion blur derived from it peak
+ * mid-transition and vanish at a clip's edges without either being
+ * arranged separately.
+ */
+export function easeInOutCubicVelocity(t: number): number {
+  if (t <= 0 || t >= 1) return 0;
+  return t < 0.5 ? 12 * t * t : 3 * Math.pow(2 - 2 * t, 2);
+}
+
+/**
+ * Which of a clip's two transitions `ms` falls in, how far through it is,
+ * and how long it runs — or `null` while the clip is holding.
+ *
+ * Both the pose and the blur need this same answer, and they need it to
+ * be the same answer: the pose says where the screen is and the blur is
+ * the derivative of that, so a disagreement about which phase a moment
+ * belongs to would smear a frame that isn't moving or leave a moving one
+ * sharp. One cascade, read twice.
+ *
+ * Out-of-range `ms` is not special-cased — it falls out as a `t` outside
+ * 0..1, which both the curve and its derivative already treat as the
+ * nearest endpoint. Callers that need "outside the clip" to mean
+ * something else say so themselves.
+ */
+export function transitionPhaseAt(
+  clip: ZoomClipPose,
+  authored: AuthoredRange,
+  ms: number,
+): { direction: 'in' | 'out'; t: number; durationMs: number } | null {
+  const elapsed = ms - authored.start;
+  if (clip.transitionInMs > 0 && elapsed < clip.transitionInMs) {
+    return {
+      direction: 'in',
+      t: elapsed / clip.transitionInMs,
+      durationMs: clip.transitionInMs,
+    };
+  }
+  const remaining = authored.end - ms;
+  if (clip.transitionOutMs > 0 && remaining < clip.transitionOutMs) {
+    return {
+      direction: 'out',
+      t: remaining / clip.transitionOutMs,
+      durationMs: clip.transitionOutMs,
+    };
+  }
+  return null;
+}
+
+/**
  * Where the screen sits at output-time `ms`, given the pose it comes from
  * (the scene's baseline framing) and the clip it is inside.
  *
@@ -47,14 +98,8 @@ export function screenPoseAt(
   authored: AuthoredRange,
   ms: number,
 ): ZoomPose {
-  const elapsed = ms - authored.start;
-  if (clip.transitionInMs > 0 && elapsed < clip.transitionInMs) {
-    return lerpPose(from, clip, easeInOutCubic(elapsed / clip.transitionInMs));
-  }
-  const remaining = authored.end - ms;
-  if (clip.transitionOutMs > 0 && remaining < clip.transitionOutMs) {
-    return lerpPose(from, clip, easeInOutCubic(remaining / clip.transitionOutMs));
-  }
+  const phase = transitionPhaseAt(clip, authored, ms);
+  if (phase) return lerpPose(from, clip, easeInOutCubic(phase.t));
   return { zoom: clip.zoom, offsetX: clip.offsetX, offsetY: clip.offsetY };
 }
 

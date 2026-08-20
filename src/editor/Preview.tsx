@@ -10,7 +10,7 @@ import {
   smoothOffset,
 } from './cursorFollow';
 import type { Cue, SceneCues } from '@shared/captions';
-import { screenPoseAt } from '@shared/zoom';
+import { blurSpreadAt, screenPoseAt } from '@shared/zoom';
 import { cueAt } from './captions';
 import { drawCaptionLines, loadCaptionFont } from './captionRenderer';
 import type { EditorProject, Scene, SourceRole, SourceTransform } from './types';
@@ -113,6 +113,11 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
         // the recorded cursor with temporal smoothing. Near the clip's
         // edges the screen is still on its way there; see below.
         let screenTransform = s.screenTransform;
+        // How hard the screen is smearing this frame. Only a moving
+        // screen has one, so it stays zero on every frame outside a
+        // clip's two transitions — which is the overwhelming majority
+        // of them, and the reason the accumulation costs nothing there.
+        let screenBlurSpread = 0;
         const clip = activeZoomClip(s.zoomClips, playheadRef.current);
 
         // Compute cursor-in-source once if any consumer (zoom clip follow
@@ -220,19 +225,30 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
             // smoothed target, so the transition lands exactly on what
             // the smoother produced and the snap above has nothing left
             // to correct by the time the clip is authoritative.
+            const heading = {
+              zoom: screenTransform.zoom,
+              offsetX: screenTransform.offsetX,
+              offsetY: screenTransform.offsetY,
+              transitionInMs: clip.transitionInMs,
+              transitionOutMs: clip.transitionOutMs,
+            };
             const pose = screenPoseAt(
               s.screenTransform,
-              {
-                zoom: screenTransform.zoom,
-                offsetX: screenTransform.offsetX,
-                offsetY: screenTransform.offsetY,
-                transitionInMs: clip.transitionInMs,
-                transitionOutMs: clip.transitionOutMs,
-              },
+              heading,
               clip,
               playheadRef.current,
             );
             screenTransform = { ...screenTransform, ...pose };
+            // And how fast it is getting there, which is the whole of
+            // what decides the blur. Derived rather than stored, so it
+            // peaks where the movement peaks, is exactly zero through
+            // the hold, and has no control to leave in a wrong state.
+            screenBlurSpread = blurSpreadAt(
+              s.screenTransform,
+              heading,
+              clip,
+              playheadRef.current,
+            );
           }
         }
 
@@ -249,6 +265,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
           },
           screenTransform,
           s.camTransform,
+          screenBlurSpread,
         );
 
         // Big cursor overlay — drawn after compositing so it sits on
