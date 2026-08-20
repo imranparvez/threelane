@@ -3,18 +3,17 @@ import { cn } from '@/lib/utils';
 import { Section } from './InspectorSection';
 import { CaptionsSection } from './CaptionsSection';
 import { TranscriptPanel } from './TranscriptPanel';
+import { ZoomClipPanel } from './ZoomClipPanel';
+import { Slider } from './Slider';
 import type { RailView } from './railView';
 import type { CaptionsController } from './useCaptions';
 import {
-  ArrowLeft,
   Camera,
   Image as ImageIcon,
   Monitor,
   RotateCcw,
   Smartphone,
   SplitSquareHorizontal,
-  Trash2,
-  ZoomIn,
 } from 'lucide-react';
 import type {
   BubbleCorner,
@@ -28,15 +27,15 @@ import type {
   ZoomClip,
 } from './types';
 
-/** Shared by every rail view, so opening the transcript doesn't resize the
- *  column under the user. */
+/** Shared by every rail view, so moving between the rail's levels doesn't
+ *  resize the column under the user. */
 const RAIL = 'w-80 shrink-0 border-l border-border/60 p-5';
 
 interface Props {
   project: EditorProject;
   scene: Scene | null;
-  /** When non-null, the Inspector renders the clip-edit panel instead of
-   *  the scene-level framing/audio settings. */
+  /** The clip behind a `zoom-clip` view, resolved against the current
+   *  scene. Null on every other view. */
   selectedZoomClip: ZoomClip | null;
   onLayoutChange: (l: Layout) => void;
   onAudioSourceChange: (t: TrackKind | null) => void;
@@ -114,8 +113,12 @@ export function Inspector({
     }
   };
 
-  // A full takeover, not a section: the transcript is what the rail is for
-  // while it is open, and the cue list needs the whole height.
+  // The rail's two level-2 views. Each owns the whole column — every
+  // level-1 control below unmounts while one is open — and each returns
+  // inside the shared width/border/padding wrapper, so a takeover never
+  // resizes the column. They differ only in how they use the height: the
+  // transcript's cue list measures the rail and fills it, and a clip's
+  // controls just stack and scroll.
   if (view === 'transcript') {
     return (
       <aside className={cn(RAIL, 'flex flex-col min-h-0 overflow-hidden')}>
@@ -124,6 +127,20 @@ export function Inspector({
           audioSourceCount={captionTrackOrder.length}
           captions={captions}
           onBack={onBack}
+        />
+      </aside>
+    );
+  }
+
+  if (view === 'zoom-clip' && selectedZoomClip) {
+    return (
+      <aside className={cn(RAIL, 'overflow-y-auto')}>
+        <ZoomClipPanel
+          clip={selectedZoomClip}
+          hasCursorTrack={!!project.cursorTrack}
+          onBack={onBack}
+          onUpdate={(patch) => onUpdateZoomClip(selectedZoomClip.id, patch)}
+          onRemove={() => onRemoveZoomClip(selectedZoomClip.id)}
         />
       </aside>
     );
@@ -184,15 +201,7 @@ export function Inspector({
         </label>
       </Section>
 
-      {view === 'zoom-clip' && selectedZoomClip ? (
-        <SelectedZoomClipPanel
-          clip={selectedZoomClip}
-          hasCursorTrack={!!project.cursorTrack}
-          onBack={onBack}
-          onUpdate={(patch) => onUpdateZoomClip(selectedZoomClip.id, patch)}
-          onRemove={() => onRemoveZoomClip(selectedZoomClip.id)}
-        />
-      ) : view === 'scene' && scene ? (
+      {view === 'scene' && scene ? (
         <>
           <Section title="Scene layout">
             <div className="grid grid-cols-2 gap-2">
@@ -539,157 +548,5 @@ function TransformSection({
         </p>
       </div>
     </div>
-  );
-}
-
-/**
- * Full clip editor shown when the user has a zoom clip selected on the
- * timeline. Zoom level + follow-cursor toggle + "Back to scene" so the
- * user can get back to scene-level editing without clicking timeline
- * background.
- */
-function SelectedZoomClipPanel({
-  clip,
-  hasCursorTrack,
-  onBack,
-  onUpdate,
-  onRemove,
-}: {
-  clip: ZoomClip;
-  hasCursorTrack: boolean;
-  onBack: () => void;
-  onUpdate: (patch: Partial<ZoomClip>) => void;
-  onRemove: () => void;
-}) {
-  return (
-    <div className="space-y-3">
-      <button
-        type="button"
-        onClick={onBack}
-        className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <ArrowLeft className="size-3.5" />
-        Back to scene
-      </button>
-      <div className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted-foreground">
-        <ZoomIn className="size-3.5" />
-        Zoom clip
-      </div>
-      <ZoomClipRow
-        clip={clip}
-        hasCursorTrack={hasCursorTrack}
-        onUpdate={onUpdate}
-        onRemove={onRemove}
-      />
-      <p className="text-[11px] text-muted-foreground">
-        Drag the clip on the timeline to move it, or drag its edges to change
-        duration. <kbd className="font-mono">Delete</kbd> to remove.
-      </p>
-    </div>
-  );
-}
-
-function ZoomClipRow({
-  clip,
-  hasCursorTrack,
-  onUpdate,
-  onRemove,
-}: {
-  clip: ZoomClip;
-  hasCursorTrack: boolean;
-  onUpdate: (patch: Partial<ZoomClip>) => void;
-  onRemove: () => void;
-}) {
-  return (
-    <div className="rounded-md border border-border p-3 space-y-2">
-      <div className="flex items-center justify-between">
-        <div className="text-xs font-mono text-muted-foreground">
-          {msLabel(clip.start)} → {msLabel(clip.end)}
-        </div>
-        <button
-          type="button"
-          onClick={onRemove}
-          title="Remove clip"
-          className="text-muted-foreground hover:text-foreground"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
-      </div>
-      <Slider
-        label="Zoom"
-        value={clip.zoom}
-        min={1}
-        max={4}
-        step={0.05}
-        format={(v) => `${v.toFixed(2)}×`}
-        onChange={(v) => onUpdate({ zoom: v })}
-      />
-      <label
-        className={cn(
-          'flex items-start gap-2 px-2.5 py-2 rounded-md border cursor-pointer text-xs',
-          clip.followCursor
-            ? 'border-foreground/70 bg-foreground/10'
-            : 'border-border hover:border-foreground/40',
-          !hasCursorTrack && 'cursor-not-allowed opacity-60',
-        )}
-        title={
-          hasCursorTrack
-            ? 'Track the recorded cursor while the clip is active.'
-            : 'No cursor track — re-record in the desktop app to enable.'
-        }
-      >
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={clip.followCursor}
-          disabled={!hasCursorTrack}
-          onChange={(e) => onUpdate({ followCursor: e.target.checked })}
-        />
-        <span className="font-medium text-foreground">Follow cursor</span>
-      </label>
-    </div>
-  );
-}
-
-function msLabel(ms: number): string {
-  const totalSec = ms / 1000;
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec - m * 60;
-  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
-}
-
-function Slider({
-  label,
-  value,
-  min,
-  max,
-  step,
-  format,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  format: (v: number) => string;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <label className="block">
-      <div className="flex items-center justify-between text-xs mb-1">
-        <span className="text-muted-foreground">{label}</span>
-        <span className="font-mono tabular-nums">{format(value)}</span>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full h-1 accent-foreground bg-secondary rounded-full cursor-pointer"
-      />
-    </label>
   );
 }
