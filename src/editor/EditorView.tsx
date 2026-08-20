@@ -20,6 +20,7 @@ import type { SceneCues } from '@shared/captions';
 import { Preview, type PreviewHandle } from './Preview';
 import { Timeline } from './Timeline';
 import { Inspector } from './Inspector';
+import { resolveRailView } from './railView';
 import { TrackPool } from './TrackPool';
 import {
   CANVAS_PRESETS,
@@ -76,9 +77,9 @@ export function EditorView({ projectId, onExit }: Props) {
   const loadFromPlatform = useCallback(async () => {
     setLoadError(null);
     setLoading(true);
-    // A project always opens on the settings view — the transcript panel
-    // belongs to the project the user was reading, not to the next one.
-    editor.closeTranscriptPanel();
+    // A project always opens on level 1 — a detail panel belongs to the
+    // project the user was looking at, not to the next one.
+    editor.backToScene();
     try {
       const loaded = await platform.openProject(projectId ?? undefined);
       if (!loaded) {
@@ -198,11 +199,13 @@ export function EditorView({ projectId, onExit }: Props) {
         playback.seek(playback.playheadMs + dir * stepMs);
         return;
       }
-      // Escape: clear zoom- or trim-clip selection so the Inspector
-      // falls back to scene-level properties. Cheap to always run —
-      // no-ops when nothing is selected.
+      // Escape: the keyboard form of Back to scene. Leaves whatever
+      // level 2 is open — a clip panel or the transcript — and drops any
+      // trim-clip selection with it. Cheap to always run: it no-ops on
+      // level 1 with nothing selected, and we already bailed above on
+      // text targets, so a cue mid-correction is untouched.
       if (e.key === 'Escape' && !mod && !e.shiftKey && !e.altKey) {
-        editor.clearZoomClipSelection();
+        editor.backToScene();
         editor.clearTrimClipSelection();
         return;
       }
@@ -420,10 +423,9 @@ export function EditorView({ projectId, onExit }: Props) {
           onRemoveZoomClip={(clipId) => {
             if (inspectorScene) editor.removeZoomClip(inspectorScene.id, clipId);
           }}
-          onClearZoomClipSelection={editor.clearZoomClipSelection}
-          transcriptPanelOpen={editor.transcriptPanelOpen}
+          view={resolveRailView(editor.railDetail, !!inspectorScene)}
+          onBack={editor.backToScene}
           onOpenTranscript={editor.openTranscriptPanel}
-          onCloseTranscript={editor.closeTranscriptPanel}
         />
       </div>
 

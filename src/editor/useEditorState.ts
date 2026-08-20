@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { TrackKind } from '@/platform';
+import { nextRailDetail, type RailAction, type RailDetail } from './railView';
 import {
   CANVAS_PRESETS,
   DEFAULT_CAM_TRANSFORM,
@@ -29,30 +30,48 @@ import {
 export function useEditorState(initial: EditorProject | null) {
   const [project, setProject] = useState<EditorProject | null>(initial);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
-  // When a zoom clip is selected, the Inspector flips to clip-editor mode.
-  // Implies the clip's scene is also selected (the clip lives in it) so we
-  // update both in `selectZoomClip` below.
-  const [selectedZoomClipId, setSelectedZoomClipId] = useState<string | null>(null);
   // Trim-clip selection is tracked for keyboard delete + highlight on the
   // Trim lane. It's mutually exclusive with zoom-clip selection — selecting
-  // one drops the other so the keyboard handler always has a single target.
+  // one drops the other so the keyboard handler always has a single target
+  // — but it stays outside the rail's slot, having no level 2 of its own.
   const [selectedTrimClipId, setSelectedTrimClipId] = useState<string | null>(null);
-  // The transcript panel takes the whole rail over when it's open. It lives
-  // here rather than inside the rail because two things outside the panel
-  // close it: selecting a zoom clip, and opening a project. Nothing is
-  // buffered behind this flag — corrections are written through as they're
-  // typed — so closing it can never cost the user an edit.
-  const [transcriptPanelOpen, setTranscriptPanelOpen] = useState(false);
+  // The rail's level 2, if the user has navigated to one. A single slot
+  // rather than a flag per panel, so "transcript open behind a selected
+  // clip" is not a state anything has to have an opinion about — it can't
+  // be constructed. Nothing is buffered behind it: transcript corrections
+  // are written through as they're typed, so leaving by any route can
+  // never cost the user an edit.
+  const [openDetail, setOpenDetail] = useState<RailDetail>(null);
+
+  /** The only thing that moves the slot. Every decision about what an
+   *  action does to it lives in `nextRailDetail`, not here. */
+  const dispatchRail = useCallback((action: RailAction) => {
+    setOpenDetail((detail) => nextRailDetail(detail, action));
+  }, []);
 
   const selectedScene = useMemo(
     () => project?.scenes.find((s) => s.id === selectedSceneId) ?? null,
     [project, selectedSceneId],
   );
 
+  const detailClipId = openDetail?.kind === 'zoom-clip' ? openDetail.clipId : null;
+
   const selectedZoomClip = useMemo(() => {
-    if (!selectedZoomClipId || !selectedScene) return null;
-    return selectedScene.zoomClips.find((c) => c.id === selectedZoomClipId) ?? null;
-  }, [selectedScene, selectedZoomClipId]);
+    if (!detailClipId || !selectedScene) return null;
+    return selectedScene.zoomClips.find((c) => c.id === detailClipId) ?? null;
+  }, [selectedScene, detailClipId]);
+
+  // A slot holding a clip id the current scene can't resolve — clip gone,
+  // scene switched — would be a rail offering settings for something that
+  // isn't there, so it reads as level 1 whatever the slot says. This
+  // derivation is the net that makes a stuck rail unreachable; the
+  // `clip-removed` action states the same intent explicitly on top of it.
+  const railDetail: RailDetail =
+    openDetail?.kind === 'zoom-clip' && !selectedZoomClip ? null : openDetail;
+
+  // Derived, not stored beside the slot, so the timeline's highlight and
+  // the rail can never disagree about which clip is being edited.
+  const selectedZoomClipId = selectedZoomClip?.id ?? null;
 
   const selectedTrimClip = useMemo(() => {
     if (!selectedTrimClipId || !selectedScene) return null;
@@ -61,36 +80,47 @@ export function useEditorState(initial: EditorProject | null) {
 
   /** Select a zoom clip. Also selects its parent scene (the clip lives
    *  in it) and drops any trim-clip selection so the keyboard delete
-   *  handler has one unambiguous target. Closes the transcript panel in
-   *  the same action: clicking a clip says "show me this", and the two
-   *  must never both be set. */
-  const selectZoomClip = useCallback((sceneId: string, clipId: string) => {
-    setSelectedSceneId(sceneId);
-    setSelectedZoomClipId(clipId);
-    setSelectedTrimClipId(null);
-    setTranscriptPanelOpen(false);
-  }, []);
+   *  handler has one unambiguous target. Navigating to a detail is
+   *  unconditional: clicking a clip says "show me this", so it takes the
+   *  rail over from an open transcript rather than queueing behind it. */
+  const selectZoomClip = useCallback(
+    (sceneId: string, clipId: string) => {
+      setSelectedSceneId(sceneId);
+      setSelectedTrimClipId(null);
+      dispatchRail({ kind: 'select-zoom-clip', clipId });
+    },
+    [dispatchRail],
+  );
 
   const openTranscriptPanel = useCallback(() => {
-    setTranscriptPanelOpen(true);
-  }, []);
+    dispatchRail({ kind: 'open-transcript' });
+  }, [dispatchRail]);
 
-  const closeTranscriptPanel = useCallback(() => {
-    setTranscriptPanelOpen(false);
-  }, []);
+  /** Leave whatever level 2 is open, from anywhere. The Back to scene
+   *  link and Escape are both this, which is what makes the link's label
+   *  true wherever it's pressed. */
+  const backToScene = useCallback(() => {
+    dispatchRail({ kind: 'back' });
+  }, [dispatchRail]);
 
-  /** Clear zoom-clip selection. Leaves trim-clip and scene selection
-   *  alone — they're independent. */
+  /** Deselect a zoom clip — a click on empty timeline background, or a
+   *  trim selection. Pops a clip panel and leaves an open transcript
+   *  alone, so a stray click while scrubbing doesn't cost the user their
+   *  place in a long list. Trim-clip and scene selection are untouched. */
   const clearZoomClipSelection = useCallback(() => {
-    setSelectedZoomClipId(null);
-  }, []);
+    dispatchRail({ kind: 'deselect-clip' });
+  }, [dispatchRail]);
 
-  /** Mirror of selectZoomClip for the Trim lane. */
-  const selectTrimClip = useCallback((sceneId: string, clipId: string) => {
-    setSelectedSceneId(sceneId);
-    setSelectedTrimClipId(clipId);
-    setSelectedZoomClipId(null);
-  }, []);
+  /** Mirror of selectZoomClip for the Trim lane. Trim clips have no level
+   *  2 of their own yet, so this deselects rather than navigating. */
+  const selectTrimClip = useCallback(
+    (sceneId: string, clipId: string) => {
+      setSelectedSceneId(sceneId);
+      setSelectedTrimClipId(clipId);
+      dispatchRail({ kind: 'deselect-clip' });
+    },
+    [dispatchRail],
+  );
 
   const clearTrimClipSelection = useCallback(() => {
     setSelectedTrimClipId(null);
@@ -98,11 +128,14 @@ export function useEditorState(initial: EditorProject | null) {
 
   /** Wrap setSelectedSceneId so picking a different scene drops any clip
    *  selection automatically — stale clip ids would point nowhere. */
-  const setSelectedScene = useCallback((id: string | null) => {
-    setSelectedSceneId(id);
-    setSelectedZoomClipId(null);
-    setSelectedTrimClipId(null);
-  }, []);
+  const setSelectedScene = useCallback(
+    (id: string | null) => {
+      setSelectedSceneId(id);
+      setSelectedTrimClipId(null);
+      dispatchRail({ kind: 'deselect-clip' });
+    },
+    [dispatchRail],
+  );
 
   const setCanvas = useCallback((orientation: Orientation) => {
     setProject((p) => (p ? { ...p, canvas: CANVAS_PRESETS[orientation] } : p));
@@ -248,9 +281,9 @@ export function useEditorState(initial: EditorProject | null) {
       return { ...p, scenes: next };
     });
     setSelectedSceneId(null);
-    setSelectedZoomClipId(null);
     setSelectedTrimClipId(null);
-  }, []);
+    dispatchRail({ kind: 'deselect-clip' });
+  }, [dispatchRail]);
 
   /**
    * Remove a scene, merging its time range into the previous scene (or the
@@ -273,9 +306,9 @@ export function useEditorState(initial: EditorProject | null) {
       return { ...p, scenes: next };
     });
     setSelectedSceneId(null);
-    setSelectedZoomClipId(null);
     setSelectedTrimClipId(null);
-  }, []);
+    dispatchRail({ kind: 'deselect-clip' });
+  }, [dispatchRail]);
 
   /**
    * Project-wide flag: draw the big cursor overlay on top of the
@@ -356,14 +389,13 @@ export function useEditorState(initial: EditorProject | null) {
           }),
         };
       });
-      // Select the newly-added clip so the Inspector immediately flips into
-      // clip-edit mode — saves the user a second click after "Add".
+      // Select the newly-added clip so the rail immediately opens on it —
+      // saves the user a second click after "Add".
       setSelectedSceneId(sceneId);
-      setSelectedZoomClipId(id);
-      setTranscriptPanelOpen(false);
+      dispatchRail({ kind: 'select-zoom-clip', clipId: id });
       return id;
     },
-    [],
+    [dispatchRail],
   );
 
   const updateZoomClip = useCallback(
@@ -400,10 +432,11 @@ export function useEditorState(initial: EditorProject | null) {
           ),
         };
       });
-      // Drop selection if we just removed the selected clip.
-      setSelectedZoomClipId((cur) => (cur === clipId ? null : cur));
+      // Back to the scene settings if that was the clip the rail was
+      // showing; a removal elsewhere leaves the user where they were.
+      dispatchRail({ kind: 'clip-removed', clipId });
     },
-    [],
+    [dispatchRail],
   );
 
   /**
@@ -444,10 +477,10 @@ export function useEditorState(initial: EditorProject | null) {
       });
       setSelectedSceneId(sceneId);
       setSelectedTrimClipId(id);
-      setSelectedZoomClipId(null);
+      dispatchRail({ kind: 'deselect-clip' });
       return id;
     },
-    [],
+    [dispatchRail],
   );
 
   const updateTrimClip = useCallback(
@@ -503,9 +536,9 @@ export function useEditorState(initial: EditorProject | null) {
     selectedTrimClipId,
     selectTrimClip,
     clearTrimClipSelection,
-    transcriptPanelOpen,
+    railDetail,
     openTranscriptPanel,
-    closeTranscriptPanel,
+    backToScene,
     setCanvas,
     setSceneLayout,
     setSceneAudioSource,

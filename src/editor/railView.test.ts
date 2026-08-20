@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveRailView, transcriptSummary } from './railView';
+import { nextRailDetail, resolveRailView, transcriptSummary } from './railView';
 import type { TrackTranscript } from '@shared/captions';
 import type { TranscriptWord } from '@shared/captions';
 
@@ -17,54 +17,93 @@ function transcript(words: string[], edits: Record<string, string> = {}): TrackT
 }
 
 describe('resolveRailView', () => {
-  it('shows the clip’s controls when a zoom clip is selected, even mid-transcript', () => {
-    expect(
-      resolveRailView({
-        transcriptPanelOpen: true,
-        zoomClipSelected: true,
-        sceneSelected: true,
-      }),
-    ).toBe('zoom-clip');
+  it('shows the clip’s controls when a zoom clip is the open detail', () => {
+    expect(resolveRailView({ kind: 'zoom-clip', clipId: 'zc_1' }, true)).toBe(
+      'zoom-clip',
+    );
   });
 
-  it('shows the transcript instead of the scene settings while the panel is open', () => {
-    expect(
-      resolveRailView({
-        transcriptPanelOpen: true,
-        zoomClipSelected: false,
-        sceneSelected: true,
-      }),
-    ).toBe('transcript');
+  it('shows the transcript when the transcript is the open detail', () => {
+    expect(resolveRailView({ kind: 'transcript' }, true)).toBe('transcript');
   });
 
-  it('shows the scene settings when nothing else is asking for the rail', () => {
-    expect(
-      resolveRailView({
-        transcriptPanelOpen: false,
-        zoomClipSelected: false,
-        sceneSelected: true,
-      }),
-    ).toBe('scene');
+  it('shows the scene settings when no detail is open', () => {
+    expect(resolveRailView(null, true)).toBe('scene');
   });
 
-  it('asks the user to pick a scene when none is selected', () => {
-    expect(
-      resolveRailView({
-        transcriptPanelOpen: false,
-        zoomClipSelected: false,
-        sceneSelected: false,
-      }),
-    ).toBe('empty');
+  it('asks the user to pick a scene when no detail is open and none is selected', () => {
+    expect(resolveRailView(null, false)).toBe('empty');
   });
 
   it('still shows the transcript when no scene is selected', () => {
+    expect(resolveRailView({ kind: 'transcript' }, false)).toBe('transcript');
+  });
+
+  it('still shows the clip when no scene is selected', () => {
+    expect(resolveRailView({ kind: 'zoom-clip', clipId: 'zc_1' }, false)).toBe(
+      'zoom-clip',
+    );
+  });
+});
+
+describe('nextRailDetail', () => {
+  const transcript = { kind: 'transcript' } as const;
+  const clip = { kind: 'zoom-clip', clipId: 'zc_1' } as const;
+
+  it('takes the user to a clip they clicked while reading the transcript', () => {
     expect(
-      resolveRailView({
-        transcriptPanelOpen: true,
-        zoomClipSelected: false,
-        sceneSelected: false,
-      }),
-    ).toBe('transcript');
+      nextRailDetail(transcript, { kind: 'select-zoom-clip', clipId: 'zc_1' }),
+    ).toEqual(clip);
+  });
+
+  it('takes the user to a different clip from the one they were editing', () => {
+    expect(
+      nextRailDetail(clip, { kind: 'select-zoom-clip', clipId: 'zc_2' }),
+    ).toEqual({ kind: 'zoom-clip', clipId: 'zc_2' });
+  });
+
+  it('takes the user to the transcript from a clip they had selected', () => {
+    expect(nextRailDetail(clip, { kind: 'open-transcript' })).toEqual(transcript);
+  });
+
+  it('takes the user to the transcript from the scene settings', () => {
+    expect(nextRailDetail(null, { kind: 'open-transcript' })).toEqual(transcript);
+  });
+
+  it('lands the user on the scene settings when they leave a clip', () => {
+    expect(nextRailDetail(clip, { kind: 'back' })).toBeNull();
+  });
+
+  it('lands the user on the scene settings when they leave the transcript', () => {
+    expect(nextRailDetail(transcript, { kind: 'back' })).toBeNull();
+  });
+
+  it('leaves the user on the scene settings when there is nothing to go back from', () => {
+    expect(nextRailDetail(null, { kind: 'back' })).toBeNull();
+  });
+
+  it('drops a selected clip when the user deselects', () => {
+    expect(nextRailDetail(clip, { kind: 'deselect-clip' })).toBeNull();
+  });
+
+  it('leaves an open transcript alone when the user deselects', () => {
+    expect(nextRailDetail(transcript, { kind: 'deselect-clip' })).toEqual(transcript);
+  });
+
+  it('returns the user to the scene settings when the clip they were editing is removed', () => {
+    expect(nextRailDetail(clip, { kind: 'clip-removed', clipId: 'zc_1' })).toBeNull();
+  });
+
+  it('leaves the user where they were when some other clip is removed', () => {
+    expect(nextRailDetail(clip, { kind: 'clip-removed', clipId: 'zc_2' })).toEqual(
+      clip,
+    );
+  });
+
+  it('leaves an open transcript alone when a clip is removed', () => {
+    expect(
+      nextRailDetail(transcript, { kind: 'clip-removed', clipId: 'zc_1' }),
+    ).toEqual(transcript);
   });
 });
 

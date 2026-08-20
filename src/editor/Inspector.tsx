@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils';
 import { Section } from './InspectorSection';
 import { CaptionsSection } from './CaptionsSection';
 import { TranscriptPanel } from './TranscriptPanel';
-import { resolveRailView } from './railView';
+import type { RailView } from './railView';
 import type { CaptionsController } from './useCaptions';
 import {
   ArrowLeft,
@@ -49,16 +49,20 @@ interface Props {
   onSceneFollowCursorChange: (follow: boolean) => void;
   onUpdateZoomClip: (clipId: string, patch: Partial<ZoomClip>) => void;
   onRemoveZoomClip: (clipId: string) => void;
-  onClearZoomClipSelection: () => void;
   /** Whether this build can transcribe and burn captions. */
   captionsSupported: boolean;
   onCaptionsEnabledChange: (enabled: boolean) => void;
   captions: CaptionsController;
   captionTrackOrder: TrackKind[];
-  /** The transcript panel has the rail — everything else is unmounted. */
-  transcriptPanelOpen: boolean;
+  /**
+   * Which of the rail's two levels the user is on, resolved from the slot
+   * upstream. A level-2 view — the transcript or a zoom clip — owns the
+   * whole rail and unmounts every level-1 control.
+   */
+  view: RailView;
+  /** Leave whatever level 2 is open. Always lands on level 1. */
+  onBack: () => void;
   onOpenTranscript: () => void;
-  onCloseTranscript: () => void;
 }
 
 /**
@@ -79,25 +83,14 @@ export function Inspector({
   onSceneFollowCursorChange,
   onUpdateZoomClip,
   onRemoveZoomClip,
-  onClearZoomClipSelection,
   captionsSupported,
   onCaptionsEnabledChange,
   captions,
   captionTrackOrder,
-  transcriptPanelOpen,
+  view,
+  onBack,
   onOpenTranscript,
-  onCloseTranscript,
 }: Props) {
-  // Which of the rail's four views the user is looking at. The decision
-  // lives in `railView` rather than in a chain of ternaries here, so the
-  // precedence between a selected clip, an open transcript and a selected
-  // scene can be checked without mounting the rail.
-  const view = resolveRailView({
-    transcriptPanelOpen,
-    zoomClipSelected: !!selectedZoomClip,
-    sceneSelected: !!scene,
-  });
-
   const hasScreen = project.tracks.some((t) => t.kind === 'screen');
   const hasCam = project.tracks.some((t) => t.kind === 'laptop-cam');
   const hasMobile = project.tracks.some((t) => t.kind === 'mobile-cam');
@@ -130,7 +123,7 @@ export function Inspector({
           readyTracks={captions.readyTracksIn(captionTrackOrder)}
           audioSourceCount={captionTrackOrder.length}
           captions={captions}
-          onBack={onCloseTranscript}
+          onBack={onBack}
         />
       </aside>
     );
@@ -195,7 +188,7 @@ export function Inspector({
         <SelectedZoomClipPanel
           clip={selectedZoomClip}
           hasCursorTrack={!!project.cursorTrack}
-          onBack={onClearZoomClipSelection}
+          onBack={onBack}
           onUpdate={(patch) => onUpdateZoomClip(selectedZoomClip.id, patch)}
           onRemove={() => onRemoveZoomClip(selectedZoomClip.id)}
         />

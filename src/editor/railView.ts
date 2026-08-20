@@ -1,11 +1,12 @@
 import { cueTexts, type TrackTranscript } from '@shared/captions';
 
 /**
- * What the right rail resolves to, and what the Captions section says
- * about the transcript sitting behind its button.
+ * What the right rail resolves to, how the creator moves between its two
+ * levels, and what the Captions section says about the transcript sitting
+ * behind its button.
  *
- * Both are decisions over plain data — a precedence ordering and a pair of
- * counts — pulled out of the Inspector so they can be checked without
+ * All three are decisions over plain data — a slot, a transition and a pair
+ * of counts — pulled out of the Inspector so they can be checked without
  * mounting anything. Nothing here touches React, the DOM, or the platform:
  * that is the whole point of the file, and it is what keeps the test run
  * on plain node with no jsdom.
@@ -14,27 +15,73 @@ import { cueTexts, type TrackTranscript } from '@shared/captions';
 /** The four things the rail can be showing. Exactly one at a time. */
 export type RailView = 'transcript' | 'zoom-clip' | 'scene' | 'empty';
 
-export interface RailSelection {
-  /** The transcript panel has been opened and not yet left. */
-  transcriptPanelOpen: boolean;
-  /** A zoom clip is selected on the timeline. */
-  zoomClipSelected: boolean;
-  /** A scene is selected, or the playhead is sitting in one. */
-  sceneSelected: boolean;
+/**
+ * The rail's level 2, if the creator has navigated to one.
+ *
+ * One slot rather than a flag per detail: two details open at once stops
+ * being a state anything has to have an opinion about, because it can no
+ * longer be constructed. A third detail kind — a trim clip, say — is a new
+ * member of this union and nothing else.
+ */
+export type RailDetail =
+  | null
+  | { kind: 'transcript' }
+  | { kind: 'zoom-clip'; clipId: string };
+
+/** Everything that can move the rail between its levels. */
+export type RailAction =
+  /** A click on a zoom clip in the timeline. */
+  | { kind: 'select-zoom-clip'; clipId: string }
+  /** The Captions section's Edit transcript button. */
+  | { kind: 'open-transcript' }
+  /** The Back to scene link, or Escape. */
+  | { kind: 'back' }
+  /** A click on empty timeline background, or selecting a trim clip. */
+  | { kind: 'deselect-clip' }
+  /** The Remove clip button, or the Delete key. */
+  | { kind: 'clip-removed'; clipId: string };
+
+/**
+ * Where an action leaves the rail.
+ *
+ * Navigating to a detail is unconditional — the creator asked for it, so
+ * it replaces whatever was there. `back` is the one place the "always to
+ * level 1" promise is kept, and it keeps it from anywhere. The two
+ * remaining actions are narrower on purpose: deselecting pops a clip but
+ * leaves a transcript the creator is reading, and a removal only moves the
+ * rail when it is the clip the rail is showing that went away.
+ *
+ * The four exit routes collapse to two actions because the back link and
+ * Escape are the same rule, and a background click and a trim selection
+ * are the same rule — not two rules that agree by coincidence.
+ */
+export function nextRailDetail(detail: RailDetail, action: RailAction): RailDetail {
+  switch (action.kind) {
+    case 'select-zoom-clip':
+      return { kind: 'zoom-clip', clipId: action.clipId };
+    case 'open-transcript':
+      return { kind: 'transcript' };
+    case 'back':
+      return null;
+    case 'deselect-clip':
+      return detail?.kind === 'zoom-clip' ? null : detail;
+    case 'clip-removed':
+      return detail?.kind === 'zoom-clip' && detail.clipId === action.clipId
+        ? null
+        : detail;
+  }
 }
 
 /**
- * Clicking a zoom clip on the timeline is an unambiguous instruction to go
- * and look at something else, so it outranks an open transcript panel —
- * otherwise the transcript would trap the user on the timeline. The panel
- * in turn outranks the scene settings, because it is a full takeover the
- * user asked for.
+ * Which view the rail is showing.
+ *
+ * A detail owns the whole rail, so an open one decides the view on its
+ * own; level 1 is the scene settings, or a prompt to pick a scene when
+ * there isn't one.
  */
-export function resolveRailView(selection: RailSelection): RailView {
-  if (selection.zoomClipSelected) return 'zoom-clip';
-  if (selection.transcriptPanelOpen) return 'transcript';
-  if (selection.sceneSelected) return 'scene';
-  return 'empty';
+export function resolveRailView(detail: RailDetail, sceneSelected: boolean): RailView {
+  if (detail) return detail.kind === 'transcript' ? 'transcript' : 'zoom-clip';
+  return sceneSelected ? 'scene' : 'empty';
 }
 
 /** What the Captions section reports about a transcript it isn't showing. */
