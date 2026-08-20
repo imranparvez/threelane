@@ -333,11 +333,11 @@ export function Inspector({
             </div>
           </Section>
         </>
-      ) : view === 'empty' ? (
+      ) : (
         <div className="text-sm text-muted-foreground">
           Select a scene to edit its layout and audio.
         </div>
-      ) : null}
+      )}
 
       {/* Project-wide, so it sits outside every branch above: findable
           whatever the current scene's layout is, and whether or not a

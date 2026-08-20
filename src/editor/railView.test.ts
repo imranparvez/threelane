@@ -47,12 +47,14 @@ describe('resolveRailView', () => {
 });
 
 describe('nextRailDetail', () => {
-  const transcript = { kind: 'transcript' } as const;
+  // Named apart from the module-level `transcript` helper above, which
+  // builds a track's words rather than the rail's slot.
+  const transcriptOpen = { kind: 'transcript' } as const;
   const clip = { kind: 'zoom-clip', clipId: 'zc_1' } as const;
 
   it('takes the user to a clip they clicked while reading the transcript', () => {
     expect(
-      nextRailDetail(transcript, { kind: 'select-zoom-clip', clipId: 'zc_1' }),
+      nextRailDetail(transcriptOpen, { kind: 'select-zoom-clip', clipId: 'zc_1' }),
     ).toEqual(clip);
   });
 
@@ -63,11 +65,11 @@ describe('nextRailDetail', () => {
   });
 
   it('takes the user to the transcript from a clip they had selected', () => {
-    expect(nextRailDetail(clip, { kind: 'open-transcript' })).toEqual(transcript);
+    expect(nextRailDetail(clip, { kind: 'open-transcript' })).toEqual(transcriptOpen);
   });
 
   it('takes the user to the transcript from the scene settings', () => {
-    expect(nextRailDetail(null, { kind: 'open-transcript' })).toEqual(transcript);
+    expect(nextRailDetail(null, { kind: 'open-transcript' })).toEqual(transcriptOpen);
   });
 
   it('lands the user on the scene settings when they leave a clip', () => {
@@ -75,7 +77,7 @@ describe('nextRailDetail', () => {
   });
 
   it('lands the user on the scene settings when they leave the transcript', () => {
-    expect(nextRailDetail(transcript, { kind: 'back' })).toBeNull();
+    expect(nextRailDetail(transcriptOpen, { kind: 'back' })).toBeNull();
   });
 
   it('leaves the user on the scene settings when there is nothing to go back from', () => {
@@ -87,7 +89,7 @@ describe('nextRailDetail', () => {
   });
 
   it('leaves an open transcript alone when the user deselects', () => {
-    expect(nextRailDetail(transcript, { kind: 'deselect-clip' })).toEqual(transcript);
+    expect(nextRailDetail(transcriptOpen, { kind: 'deselect-clip' })).toEqual(transcriptOpen);
   });
 
   it('returns the user to the scene settings when the clip they were editing is removed', () => {
@@ -102,8 +104,8 @@ describe('nextRailDetail', () => {
 
   it('leaves an open transcript alone when a clip is removed', () => {
     expect(
-      nextRailDetail(transcript, { kind: 'clip-removed', clipId: 'zc_1' }),
-    ).toEqual(transcript);
+      nextRailDetail(transcriptOpen, { kind: 'clip-removed', clipId: 'zc_1' }),
+    ).toEqual(transcriptOpen);
   });
 });
 

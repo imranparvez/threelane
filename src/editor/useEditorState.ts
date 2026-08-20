@@ -41,12 +41,12 @@ export function useEditorState(initial: EditorProject | null) {
   // be constructed. Nothing is buffered behind it: transcript corrections
   // are written through as they're typed, so leaving by any route can
   // never cost the user an edit.
-  const [openDetail, setOpenDetail] = useState<RailDetail>(null);
+  const [detailSlot, setDetailSlot] = useState<RailDetail>(null);
 
   /** The only thing that moves the slot. Every decision about what an
    *  action does to it lives in `nextRailDetail`, not here. */
   const dispatchRail = useCallback((action: RailAction) => {
-    setOpenDetail((detail) => nextRailDetail(detail, action));
+    setDetailSlot((detail) => nextRailDetail(detail, action));
   }, []);
 
   const selectedScene = useMemo(
@@ -54,20 +54,22 @@ export function useEditorState(initial: EditorProject | null) {
     [project, selectedSceneId],
   );
 
-  const detailClipId = openDetail?.kind === 'zoom-clip' ? openDetail.clipId : null;
+  const detailClipId = detailSlot?.kind === 'zoom-clip' ? detailSlot.clipId : null;
 
   const selectedZoomClip = useMemo(() => {
     if (!detailClipId || !selectedScene) return null;
     return selectedScene.zoomClips.find((c) => c.id === detailClipId) ?? null;
   }, [selectedScene, detailClipId]);
 
-  // A slot holding a clip id the current scene can't resolve — clip gone,
-  // scene switched — would be a rail offering settings for something that
-  // isn't there, so it reads as level 1 whatever the slot says. This
-  // derivation is the net that makes a stuck rail unreachable; the
-  // `clip-removed` action states the same intent explicitly on top of it.
+  // What the rail actually shows, as against `detailSlot`, which is where
+  // the user navigated. The two differ only when the slot holds a clip id
+  // the current scene can't resolve — clip gone, scene switched — which
+  // would be a rail offering settings for something that isn't there, so
+  // it reads as level 1 whatever the slot says. This derivation is the net
+  // that makes a stuck rail unreachable; the `clip-removed` action states
+  // the same intent explicitly on top of it.
   const railDetail: RailDetail =
-    openDetail?.kind === 'zoom-clip' && !selectedZoomClip ? null : openDetail;
+    detailSlot?.kind === 'zoom-clip' && !selectedZoomClip ? null : detailSlot;
 
   // Derived, not stored beside the slot, so the timeline's highlight and
   // the rail can never disagree about which clip is being edited.

@@ -80,7 +80,9 @@ export function nextRailDetail(detail: RailDetail, action: RailAction): RailDeta
  * there isn't one.
  */
 export function resolveRailView(detail: RailDetail, sceneSelected: boolean): RailView {
-  if (detail) return detail.kind === 'transcript' ? 'transcript' : 'zoom-clip';
+  // Every detail kind names its own view, so a fourth one needs nothing
+  // here — which is the same promise `RailDetail` makes above.
+  if (detail) return detail.kind;
   return sceneSelected ? 'scene' : 'empty';
 }
 
