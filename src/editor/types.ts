@@ -70,9 +70,13 @@ export const DEFAULT_CAM_TRANSFORM: SourceTransform = {
  * overridden each frame to track the recorded cursor. Outside the range,
  * the scene's base `screenTransform` applies untouched.
  *
- * One day we'll add ramp-in/ramp-out animations (start at 1×, ease to
- * `zoom`, ease back). For v0.2.0 the transition is instant — keeps the
- * math simple and lets us nail the core UX first.
+ * The screen does not teleport into the clip: it scales and pans from
+ * the scene's framing to the clip's across `transitionInMs`, holds, and
+ * returns across `transitionOutMs`. Both transitions live inside
+ * [start, end], so the rectangle drawn on the timeline is the effect's
+ * entire footprint and adding one never retimes a neighbour. The curve
+ * itself lives in `@shared/zoom`, where the exporter can reach it — it
+ * does not yet, so an exported zoom still cuts.
  */
 export interface ZoomClip {
   id: string;
@@ -92,6 +96,13 @@ export interface ZoomClip {
    *  rect, same convention as SourceTransform. */
   offsetX: number;
   offsetY: number;
+  /** How long the screen takes to reach the clip's framing, and to
+   *  return to the scene's. Neither is a control: a derived look with no
+   *  knob is a look with no way to leave in a wrong state. They are
+   *  fields so the export request can carry them and so a control, if
+   *  one is ever wanted, is additive rather than a schema change. */
+  transitionInMs: number;
+  transitionOutMs: number;
 }
 
 export const DEFAULT_ZOOM_CLIP_ZOOM = 2;

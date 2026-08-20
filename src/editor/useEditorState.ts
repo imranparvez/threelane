@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { TrackKind } from '@/platform';
 import { nextRailDetail, type RailAction, type RailDetail } from './railView';
+import { newZoomClipShape } from './zoomClipRange';
 import {
   CANVAS_PRESETS,
   DEFAULT_CAM_TRANSFORM,
@@ -366,10 +367,11 @@ export function useEditorState(initial: EditorProject | null) {
           ...p,
           scenes: p.scenes.map((s) => {
             if (s.id !== sceneId) return s;
-            // Clamp range to the scene and drop any clips we'd overlap
-            // — simpler than prompting the user to resolve conflicts.
-            const cs = Math.max(s.start, Math.min(s.end, start));
-            const ce = Math.max(cs + 1, Math.min(s.end, end));
+            // Fit the drawn range to the scene and to the clip's own
+            // transitions, then drop any clips we'd overlap — simpler
+            // than prompting the user to resolve conflicts.
+            const shape = newZoomClipShape(s, start, end);
+            const { start: cs, end: ce } = shape;
             const clip: ZoomClip = {
               id,
               start: cs,
@@ -383,6 +385,8 @@ export function useEditorState(initial: EditorProject | null) {
               followCursor: !!p.cursorTrack && s.followCursor,
               offsetX: 0,
               offsetY: 0,
+              transitionInMs: shape.transitionInMs,
+              transitionOutMs: shape.transitionOutMs,
             };
             const kept = s.zoomClips.filter(
               (c) => c.end <= cs || c.start >= ce,

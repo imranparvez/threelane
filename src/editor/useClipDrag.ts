@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { minZoomClipDurationMs } from '@shared/zoom';
 import type { Scene, TrimClip, ZoomClip } from './types';
 
 /**
@@ -15,7 +16,9 @@ import type { Scene, TrimClip, ZoomClip } from './types';
  *   - 'resize-r' : drag the right edge — `end` only.
  *
  * Ranges clamp to the parent scene's bounds plus the nearest sibling
- * clip edges. MIN_CLIP_DURATION_MS prevents collapsing a clip to zero.
+ * clip edges, and to a per-clip minimum duration that prevents
+ * collapsing a clip to zero. A zoom clip's minimum is whatever holds its
+ * own transitions; a trim clip, which has none, keeps the flat floor.
  *
  * Click-vs-drag is differentiated by a 3px threshold so users can click
  * to select without nudging by 0.5ms.
@@ -24,10 +27,25 @@ import type { Scene, TrimClip, ZoomClip } from './types';
 export type ClipDragMode = 'move' | 'resize-l' | 'resize-r';
 export type ClipKind = 'zoom' | 'trim';
 
-type AnyClip = Pick<ZoomClip, 'id' | 'start' | 'end'> | TrimClip;
+type AnyZoomClip = Pick<
+  ZoomClip,
+  'id' | 'start' | 'end' | 'transitionInMs' | 'transitionOutMs'
+>;
+type AnyClip = AnyZoomClip | TrimClip;
 
 const DRAG_THRESHOLD_PX = 3;
-const MIN_CLIP_DURATION_MS = 100;
+const MIN_TRIM_DURATION_MS = 100;
+
+/**
+ * How short this clip's edges may drag it. Resizing never rewrites a
+ * transition duration — the drag stops instead, so tuning survives it —
+ * and the floor comes from the same place clip creation takes it.
+ */
+export function minDragDurationMs(clip: AnyClip): number {
+  return 'transitionInMs' in clip
+    ? minZoomClipDurationMs(clip)
+    : MIN_TRIM_DURATION_MS;
+}
 
 interface DragState {
   mode: ClipDragMode;
@@ -42,6 +60,8 @@ interface DragState {
   minStart: number;
   /** Maximum allowed `end` for the active edge (move = clip end). */
   maxEnd: number;
+  /** Shortest this clip may be resized to. */
+  minDuration: number;
   moved: boolean;
 }
 
@@ -102,6 +122,7 @@ export function useClipDrag({
         pxPerMs: rect.width / totalMs,
         minStart: leftNeighborEnd,
         maxEnd: rightNeighborStart,
+        minDuration: minDragDurationMs(clip),
         moved: false,
       };
       event.preventDefault();
@@ -132,11 +153,11 @@ export function useClipDrag({
         emit(s, { start: newStart, end: newStart + dur });
       } else if (s.mode === 'resize-l') {
         const minStart = s.minStart;
-        const maxStart = s.baseEnd - MIN_CLIP_DURATION_MS;
+        const maxStart = s.baseEnd - s.minDuration;
         const newStart = Math.max(minStart, Math.min(maxStart, s.baseStart + dMs));
         emit(s, { start: newStart });
       } else if (s.mode === 'resize-r') {
-        const minEnd = s.baseStart + MIN_CLIP_DURATION_MS;
+        const minEnd = s.baseStart + s.minDuration;
         const maxEnd = s.maxEnd;
         const newEnd = Math.max(minEnd, Math.min(maxEnd, s.baseEnd + dMs));
         emit(s, { end: newEnd });

@@ -10,6 +10,7 @@ import {
   smoothOffset,
 } from './cursorFollow';
 import type { Cue, SceneCues } from '@shared/captions';
+import { screenPoseAt } from '@shared/zoom';
 import { cueAt } from './captions';
 import { drawCaptionLines, loadCaptionFont } from './captionRenderer';
 import type { EditorProject, Scene, SourceRole, SourceTransform } from './types';
@@ -109,7 +110,8 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
         // clip covers the current playhead, it replaces the screen's
         // zoom / offsets for this frame — and, if the clip asks for
         // cursor-follow, the offsets are overridden per-frame to track
-        // the recorded cursor with temporal smoothing.
+        // the recorded cursor with temporal smoothing. Near the clip's
+        // edges the screen is still on its way there; see below.
         let screenTransform = s.screenTransform;
         const clip = activeZoomClip(s.zoomClips, playheadRef.current);
 
@@ -204,6 +206,33 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
               key: clip ? `clip:${clip.id}:still` : `scene:${s.id}:still`,
             };
             screenTransform = base;
+          }
+
+          if (clip) {
+            // Everything above resolved where the screen is *heading*.
+            // Both of the clip's transitions live inside its own range,
+            // so near its edges the screen is somewhere between the
+            // scene's framing and that one — zoom and pan together, on
+            // the shared module's curve rather than this loop's, because
+            // the exporter draws its movement from the same function.
+            //
+            // On a follow-cursor clip the pose passed in is the live
+            // smoothed target, so the transition lands exactly on what
+            // the smoother produced and the snap above has nothing left
+            // to correct by the time the clip is authoritative.
+            const pose = screenPoseAt(
+              s.screenTransform,
+              {
+                zoom: screenTransform.zoom,
+                offsetX: screenTransform.offsetX,
+                offsetY: screenTransform.offsetY,
+                transitionInMs: clip.transitionInMs,
+                transitionOutMs: clip.transitionOutMs,
+              },
+              clip,
+              playheadRef.current,
+            );
+            screenTransform = { ...screenTransform, ...pose };
           }
         }
 
