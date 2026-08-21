@@ -15,27 +15,38 @@ import {
 import type { AuthoredRange, ZoomClipPose, ZoomPose } from './types';
 
 /**
- * How much of the movement one drawn frame smears over: one output frame
- * at the 30fps both renderers produce. A full-frame shutter rather than
- * the half-frame a real camera uses, because the thing being blurred is
- * a resample rather than light hitting a sensor, and half of this is
- * barely visible once it is only six samples deep.
+ * The rate both renderers deliver at: what the preview draws for and
+ * what the exporter encodes to. It lives here because the smear is
+ * measured against one frame of it — the two halves of the app have to
+ * agree on the number or they smear by different amounts, which is the
+ * kind of agreement this directory exists to hold.
  */
-const BLUR_SHUTTER_MS = 1000 / 30;
+export const OUTPUT_FPS = 30;
+
+/**
+ * How much of the movement one drawn frame smears over: one output
+ * frame. A full-frame shutter rather than the half-frame a real camera
+ * uses, because the thing being blurred is a resample rather than light
+ * hitting a sensor, and half of this is barely visible once it is only
+ * six samples deep.
+ */
+const BLUR_SHUTTER_MS = 1000 / OUTPUT_FPS;
 
 /**
  * How many times the frame is drawn across that step, and the number the
- * export's `tmix` will have to use: differing sample counts between the
- * two renderers would be a parity gap chosen for no reason. The export
- * moves the screen but does not yet smear it, so this is still a
- * contract for it to meet rather than a description of what it does.
+ * export's `tmix` uses: differing sample counts between the two
+ * renderers would be a parity gap chosen for no reason.
  *
- * Six samples spread across `BLUR_SHUTTER_MS` are six frames five
- * intervals apart, so `tmix=frames=6` covers the same window only at
- * 150fps — six consecutive frames at 150 span exactly one 30fps frame.
- * Writing the number down here because it is derived rather than
- * chosen, and a transition block encoded at some other rate would smear
- * by a different amount while looking correct in the graph.
+ * The samples tile the step rather than spanning it end to end — sample
+ * `i` sits `i / MOTION_BLUR_SAMPLES` of a shutter back, so the six of
+ * them are the six equal slices of `BLUR_SHUTTER_MS` and their mean is
+ * that step's box average. That tiling is what the export arrives at by
+ * its own means: `tmix=frames=6` over a stream encoded at
+ * `OUTPUT_FPS × MOTION_BLUR_SAMPLES` averages the six frames that make
+ * up one output frame, which are those same six slices. Spanning the step
+ * endpoint to endpoint instead would put the samples a sixth further
+ * apart than any whole-numbered frame rate can reproduce, and the two
+ * renderers would smear by different amounts while both looked right.
  */
 export const MOTION_BLUR_SAMPLES = 6;
 

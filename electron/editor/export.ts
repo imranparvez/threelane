@@ -12,7 +12,12 @@ import {
   type CaptionFontMetrics,
   type Cue,
 } from '@shared/captions';
-import { screenPoseAt, type ZoomPose } from '@shared/zoom';
+import {
+  MOTION_BLUR_SAMPLES,
+  OUTPUT_FPS,
+  screenPoseAt,
+  type ZoomPose,
+} from '@shared/zoom';
 import { captionFontsDir } from '../captions/binary';
 
 /**
@@ -267,12 +272,57 @@ function cursorAtMs(
  * string, which scales cheaply: a 230 s scene at 33 ms produces ~7k
  * commands totalling ~500 KB of argv, well under the 1 MB macOS
  * ARG_MAX limit.
+ *
+ * Transition blocks step faster than this — see BLUR_SAMPLE_MS — but
+ * only for as long as a transition lasts, which is a fixed few hundred
+ * milliseconds per clip rather than a share of the scene.
  */
 const FOLLOW_SAMPLE_MS = 33;
 
 /** Temporal smoothing factor — matches the preview's 0.25 exponential
  *  smoothing so previewed and exported follow paths look the same. */
 const FOLLOW_SMOOTH_ALPHA = 0.25;
+
+/**
+ * What a transition block is encoded at while it is being smeared.
+ *
+ * `tmix` is a sliding average that emits one frame per input frame, so
+ * the decimation back to `OUTPUT_FPS` is what sets this: an output frame
+ * has to be the mean of the `MOTION_BLUR_SAMPLES` frames that make it
+ * up, and it is only their mean if the rate is exactly that multiple.
+ * At any other rate the mixing windows overlap or leave gaps, and the
+ * decimation stops landing on whole frames — a part-frame at a concat
+ * seam, which is a hitch at a transition boundary.
+ *
+ * Six is the number of alpha draws the preview smears with, so the two
+ * renderers average the same six slices of the same step. Measured on
+ * the bundled ffmpeg: a 400ms transition block trims to 12 frames,
+ * upsamples to 72, and comes back out of `tmix=frames=6,fps=30` at 12.
+ */
+export const BLUR_INPUT_FPS = OUTPUT_FPS * MOTION_BLUR_SAMPLES;
+
+/**
+ * How often a transition block's `sendcmd` stream steps, in ms — once per
+ * frame of the rate the block is encoded at, because six copies of one
+ * scale average to that scale and a coarser stream would come out sharp
+ * for part of every output frame and smeared for the rest.
+ *
+ * Paid for only over a transition: a 400ms one on a 30 second clip buys
+ * 72 samples, not 900.
+ */
+const BLUR_SAMPLE_MS = 1000 / BLUR_INPUT_FPS;
+
+/**
+ * Which frame of the scene's screen stream a scene-relative moment falls
+ * on. The stream is exact CFR, so a moment's frame is the only thing a
+ * block boundary can honestly mean, and rounding every boundary the same
+ * way is what makes consecutive blocks tile: each frame lands in exactly
+ * one block and the concat gives the scene back the length it came in
+ * with.
+ */
+export function frameAt(ms: number): number {
+  return Math.round((ms / 1000) * OUTPUT_FPS);
+}
 
 /**
  * Where the screen is framed at one sampled moment: the pose that moment's
@@ -297,6 +347,11 @@ export interface PoseSample {
  * `w`/`h` alongside them. The two travel in one slot because they are one
  * fact: there is no such thing as a block that scales without a sample
  * stream to scale from.
+ *
+ * `scales` is also what decides whether the block is smeared, for the
+ * same reason: the blur is the block's own scaling averaged over an
+ * output frame, so a block without a moving scale has nothing to smear
+ * and carries none of the chain.
  *
  * Times are scene-relative (ms from scene.start). Sample `tMs` values are
  * too, and always fall within [startMs, endMs).
@@ -346,13 +401,23 @@ function clipPhases(
  *      only the two transitions have a moving zoom to pay for. A block
  *      whose stretch a trim ate entirely is not emitted: an empty block
  *      is a concat seam with nothing between it and the next.
- *   2. Attach a `samples` array to every block whose framing moves,
- *      sampled at FOLLOW_SAMPLE_MS. On a follow block that is the cursor
- *      path, with the same exponential smoothing the preview uses
- *      (alpha = FOLLOW_SMOOTH_ALPHA). On a transition block it is the
- *      pose `@shared/zoom` puts the screen at — the same function the
- *      preview canvas asks, which is what makes the two agree by
- *      construction rather than by a comment claiming they do.
+ *   2. Attach a `samples` array to every block whose framing moves. On a
+ *      follow block that is the cursor path, sampled at
+ *      FOLLOW_SAMPLE_MS, with the same exponential smoothing the preview
+ *      uses (alpha = FOLLOW_SMOOTH_ALPHA). On a transition block it is
+ *      the pose `@shared/zoom` puts the screen at — the same function
+ *      the preview canvas asks, which is what makes the two agree by
+ *      construction rather than by a comment claiming they do — sampled
+ *      at BLUR_SAMPLE_MS, because a transition block is encoded fast and
+ *      averaged back down and the averaging needs a distinct frame to
+ *      work with each time.
+ *
+ * The two cadences are independent. A transition's pan still walks the
+ * follow waypoints, six blur samples at a time, so a clip pans the same
+ * way through its transitions as it does over its hold — the smoother is
+ * a per-step exponential and stepping it six times as often inside a
+ * transition would visibly tighten the framing's grip on the cursor for
+ * as long as the transition lasted.
  *
  * The smoothing buffer is seeded once per *run* rather than once per
  * block, so a clip's three blocks pan as one continuous path. Seeding per
@@ -480,29 +545,46 @@ export function planScreenBlocks(
       continue;
     }
     const samples: PoseSample[] = [];
-    for (let t = block.startMs; t < block.endMs; t += FOLLOW_SAMPLE_MS) {
+    // A scaling block steps once per frame of the rate it is encoded at,
+    // because `tmix` needs six distinct frames to average. Everything
+    // else steps once per output frame, which is all a pan can show.
+    const stepMs = scaling ? BLUR_SAMPLE_MS : FOLLOW_SAMPLE_MS;
+    // The pan keeps its own cadence whatever the block's is — see this
+    // function's own note on the two cadences.
+    let nextFollowMs = block.startMs;
+    for (let t = block.startMs; t < block.endMs; t += stepMs) {
       // Where the screen is *heading* this sample: the clip's own
       // framing, or the cursor's if the clip follows it.
       let offsetX = block.base.offsetX;
       let offsetY = block.base.offsetY;
       if (wantsFollow) {
-        // Map scene-relative → screen-track local time for cursor lookup.
-        const trackMs = scene.start + t - screenOffsetMs;
+        // A waypoint is read at the waypoint's own time rather than at
+        // the sample that noticed one was due, so a block produces the
+        // same pan whatever cadence it is sampled at: a transition and
+        // the hold beside it walk the same path at the same moments.
+        // Between waypoints the lookup still happens, because whether
+        // there is any cursor at this moment is a per-sample question —
+        // a sample with none is framed by the clip, not by a stale pan.
+        const due = t >= nextFollowMs;
+        const trackMs = scene.start + (due ? nextFollowMs : t) - screenOffsetMs;
         const raw = cursorAtMs(cursorTrack.samples, trackMs);
         if (raw) {
-          const target = followOffset(
-            raw,
-            srcDim,
-            { width: targetW, height: targetH },
-            block.base,
-          );
-          if (seededPanId !== block.panId) {
-            smoothedX = target.offsetX;
-            smoothedY = target.offsetY;
-            seededPanId = block.panId;
-          } else {
-            smoothedX += FOLLOW_SMOOTH_ALPHA * (target.offsetX - smoothedX);
-            smoothedY += FOLLOW_SMOOTH_ALPHA * (target.offsetY - smoothedY);
+          if (due) {
+            nextFollowMs += FOLLOW_SAMPLE_MS;
+            const target = followOffset(
+              raw,
+              srcDim,
+              { width: targetW, height: targetH },
+              block.base,
+            );
+            if (seededPanId !== block.panId) {
+              smoothedX = target.offsetX;
+              smoothedY = target.offsetY;
+              seededPanId = block.panId;
+            } else {
+              smoothedX += FOLLOW_SMOOTH_ALPHA * (target.offsetX - smoothedX);
+              smoothedY += FOLLOW_SMOOTH_ALPHA * (target.offsetY - smoothedY);
+            }
           }
           offsetX = smoothedX;
           offsetY = smoothedY;
@@ -557,6 +639,15 @@ export function planScreenBlocks(
  * per `ScreenBlock`. Uses `split` (N-way, where N = # blocks, not
  * # cursor samples) + per-block trim/scale/overlay + `concat`.
  *
+ * A transition block carries one thing the others don't: the smear. It
+ * is run up to BLUR_INPUT_FPS, stepped there, composited there, and
+ * folded back down by `tmix` — so each delivered frame is the mean of
+ * the frames the screen passed through while that frame was being
+ * exposed. Nothing else in the graph is blurred: the hold has no
+ * movement to smear, and the cam bubble, the captions and the ring
+ * around the bubble are all composited downstream of the label this
+ * returns.
+ *
  * Follow blocks keep a single scale + single overlay for the whole
  * block duration; the overlay's `x`/`y` options are updated at each
  * cursor sample via a `sendcmd` chained in front of the overlay. This
@@ -574,8 +665,17 @@ export function screenBlocksGraph(
   targetH: number,
   suffix: string,
 ): { chain: string; outLabel: string } | null {
-  if (blocks.length === 0) return null;
-  const n = blocks.length;
+  // Blocks are cut on frame indices, not on seconds — see `frameAt`.
+  // Anything that rounds onto a single frame has no frames of its own to
+  // contribute and is dropped here rather than rendered: a block whose
+  // trim keeps nothing still emits a background frame through the
+  // overlay, which is a frame the scene did not come in with. A
+  // transition a trim left shorter than one frame is where that happens.
+  const framed = blocks
+    .map((b) => ({ b, from: frameAt(b.startMs), to: frameAt(b.endMs) }))
+    .filter(({ from, to }) => to > from);
+  if (framed.length === 0) return null;
+  const n = framed.length;
   const splitLabels = Array.from({ length: n }, (_, i) => `sp${suffix}${i}`);
   // Normalize the screen input to CFR before splitting. macOS
   // ScreenCaptureKit (and Windows equivalents) record VFR — frames are
@@ -586,7 +686,8 @@ export function screenBlocksGraph(
   // ratio so scale's output-pad negotiation doesn't trip on mid-stream
   // drift (e.g. macOS VideoToolbox occasionally alternates nv12/yuv420p).
   const cfrLabel = `cfr_${suffix}`;
-  const cfrChain = `[${screenIdx}:v]fps=30,format=yuv420p,setsar=1[${cfrLabel}]`;
+  const cfrChain =
+    `[${screenIdx}:v]fps=${OUTPUT_FPS},format=yuv420p,setsar=1[${cfrLabel}]`;
   const splitChain =
     n === 1
       ? `[${cfrLabel}]null[${splitLabels[0]}]`
@@ -595,9 +696,20 @@ export function screenBlocksGraph(
   const blockChains: string[] = [];
   const blockOuts: string[] = [];
   for (let i = 0; i < n; i++) {
-    const b = blocks[i];
-    const durSec = (b.endMs - b.startMs) / 1000;
-    const startSec = b.startMs / 1000;
+    const { b, from: startFrame, to: endFrame } = framed[i];
+    // Naming the cut in frames rather than in seconds is what keeps the
+    // seams honest. Measured against the bundled ffmpeg rather than
+    // assumed: `trim`'s `start`/`duration` are rescaled into the
+    // stream's timebase and truncated there, so a 167ms block asked for
+    // in seconds keeps five frames where the 30fps grid has six — and
+    // the sixth is not picked up by the block after it either. It is
+    // simply gone. Three blocks per zoom clip is two more chances at
+    // that per clip.
+    //
+    // What the background is generated for is a frame longer than the
+    // block, so the video is always the shorter of the two inputs and
+    // `shortest=1` below has the trim decide the block's length.
+    const durSec = (endFrame - startFrame + 1) / OUTPUT_FPS;
     const trimLabel = `trm${suffix}${i}`;
     const scaleLabel = `sc${suffix}${i}`;
     const bgLabel = `bg${suffix}${i}`;
@@ -605,8 +717,8 @@ export function screenBlocksGraph(
 
     // Trim + PTS reset — one trim per block, not per sample.
     blockChains.push(
-      `[${splitLabels[i]}]trim=start=${startSec.toFixed(3)}:` +
-        `duration=${durSec.toFixed(3)},setpts=PTS-STARTPTS[${trimLabel}]`,
+      `[${splitLabels[i]}]trim=start_frame=${startFrame}:` +
+        `end_frame=${endFrame},setpts=PTS-STARTPTS[${trimLabel}]`,
     );
 
     const fitFlag =
@@ -647,14 +759,30 @@ export function screenBlocksGraph(
       // `filter@name` form gives each block a target of its own.
       const scaleName = `zs${suffix}${i}`;
       const overlayName = `zo${suffix}${i}`;
+      // A transition block is run up to the blur rate and folded back
+      // down; everything else stays at the delivery rate. One choice,
+      // and the stream, the background and the command timing below all
+      // read it from here.
+      const blockFps = scales ? BLUR_INPUT_FPS : OUTPUT_FPS;
       // Each sample emits one sendcmd interval combining every value
       // that moves this frame. The sendcmd grammar is
       // `INTERVAL CMD[,CMD,...]` with intervals separated by `;`.
       // Command args are plain numeric expressions (no spaces, no
       // semicolons), so no escaping is needed.
+      //
+      // Each command is written half a frame in front of the frame it
+      // describes. sendcmd fires a command on the first frame at or past
+      // its timestamp, so a command written *on* its own frame's
+      // timestamp lands a rounding error either side of it and some pair
+      // up on one frame, leaving the next unchanged. At the follow
+      // cadence that is invisible; at the blur rate the sample step and
+      // the frame interval are the same 5.6ms, and the measured result
+      // was a scale that moved every second frame — `tmix` averaging
+      // three doubled samples instead of six.
+      const leadMs = 1000 / blockFps / 2;
       const cmdParts: string[] = [];
       for (const s of samples) {
-        const tSec = Math.max(0, (s.tMs - baseMs) / 1000).toFixed(3);
+        const tSec = Math.max(0, (s.tMs - baseMs - leadMs) / 1000).toFixed(3);
         const cmds = [
           `${overlayName} x ${xFromOffset(s.offsetX)}`,
           `${overlayName} y ${yFromOffset(s.offsetY)}`,
@@ -669,20 +797,25 @@ export function screenBlocksGraph(
         cmdParts.push(`${tSec} ${cmds.join(',')}`);
       }
       const cmdStr = cmdParts.join(';');
-      // Plain background — no sendcmd here.
+      // Plain background — no sendcmd here. Pinned to the block's own
+      // rate, because `overlay` emits one frame per frame of its main
+      // input and that is this.
       blockChains.push(
-        `color=c=black:s=${targetW}x${targetH}:d=${durSec.toFixed(3)}[${bgLabel}]`,
+        `color=c=black:s=${targetW}x${targetH}:r=${blockFps}:` +
+          `d=${durSec.toFixed(3)}[${bgLabel}]`,
       );
       // sendcmd rides on the SCALED VIDEO stream, not the background.
-      // The CFR chain pins the video to 30 fps; the color source defaults
-      // to 25 fps. sendcmd commands fire when frames pass through it, so
-      // putting it on the slower stream means commands fire at 25 Hz —
-      // and at our 33 ms sample interval, more commands queue up than
-      // frames can flush over the scene's runtime. The result is the
-      // overlay's x/y getting permanently stuck a few hundred samples
-      // behind. Riding the 30 fps video stream gives us one command per
-      // output frame, exactly what we want for smooth panning — and, on
-      // a transition block, for smooth scaling.
+      // Commands fire when frames pass through the filter carrying them,
+      // so they have to ride the stream whose frames they describe — one
+      // command per frame, which is what makes the panning smooth and,
+      // on a transition block, the scaling too. The background used to
+      // be the slower of the two by default (25 fps against the video's
+      // 30), and at a 33 ms sample interval that left more commands
+      // queued than frames could flush over a scene's runtime: the
+      // overlay's x/y ended up permanently stuck a few hundred samples
+      // behind. It is pinned to the block's own rate now, but the
+      // command stream still belongs on the video, which is the stream
+      // that is actually being commanded.
       //
       // The scale starts at the first sample's size rather than at the
       // block's nominal zoom, so the frames before the first command
@@ -690,8 +823,16 @@ export function screenBlocksGraph(
       // frame after their timestamp, the same one-frame lag the overlay
       // x/y stream has always had.
       const initial = scaleDims(scales ? first.zoom : b.base.zoom);
+      // A transition block is smeared by being run fast and averaged
+      // back down, so the stream the commands ride is upsampled first:
+      // every source frame becomes MOTION_BLUR_SAMPLES copies of itself,
+      // and the scale steps between them. Blending those copies is the
+      // same box average the preview builds out of alpha draws, arrived
+      // at by the medium's own means.
+      const upsample = scales ? `fps=${blockFps},` : '';
       blockChains.push(
-        `[${trimLabel}]scale@${scaleName}=${initial.w}:${initial.h}:${fitFlag},` +
+        `[${trimLabel}]${upsample}` +
+          `scale@${scaleName}=${initial.w}:${initial.h}:${fitFlag},` +
           `sendcmd=c='${cmdStr}'[${scaleLabel}]`,
       );
       // eval=frame lets the overlay re-compile x/y every frame so
@@ -699,11 +840,28 @@ export function screenBlocksGraph(
       // expressions read follow the scale as it changes under them. The
       // initial x/y is the first sample's position so frames before the
       // first sendcmd tick are already correctly placed.
+      const mixLabel = scales ? `mx${suffix}${i}` : frLabel;
       blockChains.push(
         `[${bgLabel}][${scaleLabel}]overlay@${overlayName}=eval=frame:` +
           `x=${xFromOffset(first.offsetX)}:` +
-          `y=${yFromOffset(first.offsetY)}[${frLabel}]`,
+          `y=${yFromOffset(first.offsetY)}:shortest=1[${mixLabel}]`,
       );
+      if (scales) {
+        // The smear goes on after the composite, not before it: the
+        // frames `tmix` averages have to be the same size as each other,
+        // and upstream of the overlay the scaled screen is a different
+        // size on every frame — that being the whole point. Averaging
+        // the composited frames is also exactly what the preview does,
+        // whose alpha draws land on the same black fill.
+        //
+        // The `fps` after it is what takes the block back to delivery
+        // rate; why that pair lands on whole frames is BLUR_INPUT_FPS's
+        // to explain.
+        blockChains.push(
+          `[${mixLabel}]tmix=frames=${MOTION_BLUR_SAMPLES},` +
+            `fps=${OUTPUT_FPS}[${frLabel}]`,
+        );
+      }
     } else {
       // Static block — plain scale + plain overlay, no sendcmd.
       const { w: zW, h: zH } = scaleDims(b.base.zoom);
@@ -711,12 +869,13 @@ export function screenBlocksGraph(
         `[${trimLabel}]scale=${zW}:${zH}:${fitFlag}[${scaleLabel}]`,
       );
       blockChains.push(
-        `color=c=black:s=${targetW}x${targetH}:d=${durSec.toFixed(3)}[${bgLabel}]`,
+        `color=c=black:s=${targetW}x${targetH}:r=${OUTPUT_FPS}:` +
+          `d=${durSec.toFixed(3)}[${bgLabel}]`,
       );
       blockChains.push(
         `[${bgLabel}][${scaleLabel}]overlay=` +
           `x=${xFromOffset(b.base.offsetX)}:` +
-          `y=${yFromOffset(b.base.offsetY)}[${frLabel}]`,
+          `y=${yFromOffset(b.base.offsetY)}:shortest=1[${frLabel}]`,
       );
     }
 
@@ -1021,7 +1180,7 @@ async function renderScene(
     '-c:v', 'libx264',
     '-preset', 'veryfast',
     '-pix_fmt', 'yuv420p',
-    '-r', '30',
+    '-r', String(OUTPUT_FPS),
   );
   if (audioFilter) args.push('-c:a', 'aac', '-b:a', '192k');
   else args.push('-an');

@@ -153,7 +153,14 @@ function drawWithTransform(
     // i = 0 is where the screen is now; the rest walk back across the
     // step, which is behind it whichever way it is travelling — the
     // sign of the spread carries that.
-    const scale = 1 - blurSpread * (i / (MOTION_BLUR_SAMPLES - 1));
+    //
+    // Each sample owns a sixth of the step rather than sitting on a
+    // fencepost of it, so the six of them tile the step and their mean
+    // is its box average. That is the same six slices the export's
+    // `tmix` averages, and dividing by the fencepost count instead
+    // would stretch the smear a sixth past anything the export's frame
+    // rate can reproduce — see MOTION_BLUR_SAMPLES.
+    const scale = 1 - blurSpread * (i / MOTION_BLUR_SAMPLES);
     drawSample(ctx, v, tx, ty, tw, th, { ...t, zoom: t.zoom * scale });
   }
   ctx.restore();

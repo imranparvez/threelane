@@ -14,7 +14,12 @@
 
 export type { AuthoredRange, ZoomClipPose, ZoomPose } from './types';
 export { easeInOutCubic, screenPoseAt } from './transition';
-export { MAX_BLUR_SPREAD, MOTION_BLUR_SAMPLES, blurSpreadAt } from './blur';
+export {
+  MAX_BLUR_SPREAD,
+  MOTION_BLUR_SAMPLES,
+  OUTPUT_FPS,
+  blurSpreadAt,
+} from './blur';
 export {
   DEFAULT_ZOOM_TRANSITION_MS,
   MIN_ZOOM_CLIP_DURATION_MS,
