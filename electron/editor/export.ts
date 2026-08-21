@@ -12,6 +12,7 @@ import {
   type CaptionFontMetrics,
   type Cue,
 } from '@shared/captions';
+import { screenPoseAt, type ZoomPose } from '@shared/zoom';
 import { captionFontsDir } from '../captions/binary';
 
 /**
@@ -41,6 +42,11 @@ export interface ExportZoomClip {
   offsetX: number;
   offsetY: number;
   followCursor: boolean;
+  /** How long the screen takes to scale into this clip's framing, and to
+   *  scale back out of it. Both live inside `[start, end]`, so a clip's
+   *  effect footprint is exactly the rectangle the creator drew. */
+  transitionInMs: number;
+  transitionOutMs: number;
 }
 
 export interface ExportTrimClip {
@@ -107,8 +113,30 @@ export interface ExportRequest {
   captions?: { sceneId: string; cues: Cue[] }[];
 }
 
+/**
+ * A zoom clip as the planner sees it: the range it now occupies, plus the
+ * range the creator drew.
+ *
+ * The two differ only when a trim cut through the clip. The transition
+ * curve is always measured against the authored pair and the blocks are
+ * always placed against the other, so a truncated clip renders a *slice*
+ * of the curve it would have had rather than a re-fitted one. That is
+ * what keeps the invalid pair — transitions longer than the clip holding
+ * them — from ever being constructed here, and so what lets both
+ * renderers stay free of render-time clamping.
+ */
+interface PlannedZoomClip extends ExportZoomClip {
+  authoredStart: number;
+  authoredEnd: number;
+}
+
+/** A scene whose zoom clips remember the range they were drawn over. */
+type PlannedScene = Omit<ExportRequest['scenes'][number], 'zoomClips'> & {
+  zoomClips: PlannedZoomClip[];
+};
+
 /** A scene ready to render: no cuts left, and the cues for its own range. */
-type SubScene = ExportRequest['scenes'][number] & { cues: Cue[] };
+type SubScene = PlannedScene & { cues: Cue[] };
 
 /**
  * Filter sub-graph that frames a single source at target W×H, applying the
@@ -247,20 +275,65 @@ const FOLLOW_SAMPLE_MS = 33;
 const FOLLOW_SMOOTH_ALPHA = 0.25;
 
 /**
- * One contiguous run of the scene's screen stream with a constant
- * (zoom, fit, base) transform. If `followSamples` is populated, the
- * overlay position pans between those waypoints during the block; if
- * null, the block uses `base.offsetX`/`base.offsetY` statically.
+ * Where the screen is framed at one sampled moment: the pose that moment's
+ * `sendcmd` interval writes into the block's filters.
  *
- * Times are scene-relative (ms from scene.start). Sample `tMs` values
- * inside `followSamples` are also scene-relative and always fall within
- * [startMs, endMs).
+ * `tMs` is scene-relative, like every other time in the planner.
  */
-interface ScreenBlock {
+export interface PoseSample {
+  tMs: number;
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+/**
+ * One contiguous run of the scene's screen stream.
+ *
+ * `motion` is null on a block whose framing never moves, which renders as
+ * a plain scale + overlay. Otherwise each sample becomes one `sendcmd`
+ * interval: the overlay's `x`/`y` always, and — when `scales` is set,
+ * which is to say on a zoom clip's two transition blocks — the scale's
+ * `w`/`h` alongside them. The two travel in one slot because they are one
+ * fact: there is no such thing as a block that scales without a sample
+ * stream to scale from.
+ *
+ * Times are scene-relative (ms from scene.start). Sample `tMs` values are
+ * too, and always fall within [startMs, endMs).
+ */
+export interface ScreenBlock {
   startMs: number;
   endMs: number;
   base: ExportSourceTransform;
-  followSamples: { tMs: number; offsetX: number; offsetY: number }[] | null;
+  motion: { samples: PoseSample[]; scales: boolean } | null;
+}
+
+/**
+ * The three stretches a zoom clip's curve is made of, scene-relative and
+ * measured against the range the creator drew: scale in, hold, scale out.
+ *
+ * They tile the authored range by construction even when the two
+ * transitions overlap — which a manifest from an older or hand-edited
+ * source can still ask for — because the boundaries are ordered rather
+ * than the durations shortened. The in transition winning the overlap is
+ * the same precedence `transitionPhaseAt` applies inside `@shared/zoom`,
+ * so the blocks and the curve never disagree about which phase a moment
+ * belongs to. Nothing here rewrites a duration: the curve each block
+ * samples is still the full authored one.
+ */
+function clipPhases(
+  clip: PlannedZoomClip,
+  sceneStart: number,
+): { phase: 'in' | 'hold' | 'out'; startMs: number; endMs: number }[] {
+  const start = clip.authoredStart - sceneStart;
+  const end = clip.authoredEnd - sceneStart;
+  const inEnd = Math.min(start + clip.transitionInMs, end);
+  const outStart = Math.max(end - clip.transitionOutMs, inEnd);
+  return [
+    { phase: 'in', startMs: start, endMs: inEnd },
+    { phase: 'hold', startMs: inEnd, endMs: outStart },
+    { phase: 'out', startMs: outStart, endMs: end },
+  ];
 }
 
 /**
@@ -268,12 +341,24 @@ interface ScreenBlock {
  * cursor-follow. Algorithm:
  *
  *   1. Walk the scene's timeline inserting zoom-clip boundaries as cuts
- *      (everything outside clips uses scene.screenTransform). Each
- *      resulting block carries a single (zoom, fit, base-offset) — only
- *      offsetX/offsetY can vary within the block, via follow-cursor.
- *   2. For follow blocks with cursor data, attach a `followSamples`
- *      array sampled at FOLLOW_SAMPLE_MS with the same exponential
- *      smoothing the preview uses (α = FOLLOW_SMOOTH_ALPHA).
+ *      (everything outside clips uses scene.screenTransform). Each zoom
+ *      clip becomes *three* blocks — scale in, hold, scale out — because
+ *      only the two transitions have a moving zoom to pay for. A block
+ *      whose stretch a trim ate entirely is not emitted: an empty block
+ *      is a concat seam with nothing between it and the next.
+ *   2. Attach a `samples` array to every block whose framing moves,
+ *      sampled at FOLLOW_SAMPLE_MS. On a follow block that is the cursor
+ *      path, with the same exponential smoothing the preview uses
+ *      (alpha = FOLLOW_SMOOTH_ALPHA). On a transition block it is the
+ *      pose `@shared/zoom` puts the screen at — the same function the
+ *      preview canvas asks, which is what makes the two agree by
+ *      construction rather than by a comment claiming they do.
+ *
+ * The smoothing buffer is seeded once per *run* rather than once per
+ * block, so a clip's three blocks pan as one continuous path. Seeding per
+ * block would snap the cursor back at both transition boundaries, which
+ * is exactly what `Preview.tsx` avoids by keying its buffer on the clip
+ * rather than on the frame.
  *
  * The preview reads the video element's natural size for source dims;
  * we don't have that at export time without an ffprobe pass. Assume the
@@ -281,8 +366,8 @@ interface ScreenBlock {
  * recorded via desktopCapturer match the display's backing resolution
  * up to rounding.
  */
-function planScreenBlocks(
-  scene: ExportRequest['scenes'][number],
+export function planScreenBlocks(
+  scene: PlannedScene,
   canvas: { width: number; height: number },
   cursorTrack: ExportRequest['cursorTrack'] | undefined,
   screenOffsetMs: number,
@@ -302,9 +387,17 @@ function planScreenBlocks(
     endMs: number;
     base: ExportSourceTransform;
     follow: boolean;
+    /** The clip this block belongs to and which part of its curve it
+     *  covers — both null on the scene's own baseline. */
+    clip: PlannedZoomClip | null;
+    phase: 'in' | 'hold' | 'out' | null;
+    /** Blocks sharing a pan share one cursor-smoothing pass. A clip's
+     *  three blocks are one pan; every baseline stretch is its own. */
+    panId: number;
   }
   const blocks: Block[] = [];
   let cursor = 0;
+  let nextPanId = 0;
   for (const clip of clipsSorted) {
     const clipStart = Math.max(0, clip.start - scene.start);
     const clipEnd = Math.min(durMs, clip.end - scene.start);
@@ -316,19 +409,34 @@ function planScreenBlocks(
         endMs: clipStart,
         base: scene.screenTransform,
         follow: scene.followCursor,
+        clip: null,
+        phase: null,
+        panId: nextPanId++,
       });
     }
-    blocks.push({
-      startMs: Math.max(cursor, clipStart),
-      endMs: clipEnd,
-      base: {
-        ...scene.screenTransform,
-        zoom: clip.zoom,
-        offsetX: clip.offsetX,
-        offsetY: clip.offsetY,
-      },
-      follow: clip.followCursor,
-    });
+    const base: ExportSourceTransform = {
+      ...scene.screenTransform,
+      zoom: clip.zoom,
+      offsetX: clip.offsetX,
+      offsetY: clip.offsetY,
+    };
+    const placedStart = Math.max(cursor, clipStart);
+    const clipPanId = nextPanId++;
+    for (const { phase, startMs, endMs } of clipPhases(clip, scene.start)) {
+      // Placed against the range the trim left, not the authored one.
+      const blockStart = Math.max(placedStart, startMs);
+      const blockEnd = Math.min(clipEnd, endMs);
+      if (blockEnd <= blockStart) continue;
+      blocks.push({
+        startMs: blockStart,
+        endMs: blockEnd,
+        base,
+        follow: clip.followCursor,
+        clip,
+        phase,
+        panId: clipPanId,
+      });
+    }
     cursor = clipEnd;
   }
   if (cursor < durMs) {
@@ -337,55 +445,97 @@ function planScreenBlocks(
       endMs: durMs,
       base: scene.screenTransform,
       follow: scene.followCursor,
+      clip: null,
+      phase: null,
+      panId: nextPanId++,
     });
   }
 
-  // Attach cursor samples to follow blocks. Samples are scene-relative
-  // and reuse the preview's exponential smoothing so preview and export
-  // pan identically.
+  // Attach samples to every block whose framing moves. Follow blocks
+  // reuse the preview's exponential smoothing so preview and export pan
+  // identically; transition blocks reuse the preview's curve, from
+  // `@shared/zoom`, so they scale identically too.
   const out: ScreenBlock[] = [];
   const srcDim = cursorTrack?.display ?? { width: canvas.width, height: canvas.height };
+  // The pose a clip's transitions travel from and return to.
+  const scenePose: ZoomPose = {
+    zoom: scene.screenTransform.zoom,
+    offsetX: scene.screenTransform.offsetX,
+    offsetY: scene.screenTransform.offsetY,
+  };
+  let smoothedX = 0;
+  let smoothedY = 0;
+  let seededPanId: number | null = null;
   for (const block of blocks) {
     const wantsFollow =
-      block.follow && cursorTrack && cursorTrack.samples.length > 0;
-    if (!wantsFollow) {
+      block.follow && !!cursorTrack && cursorTrack.samples.length > 0;
+    const scaling = block.phase === 'in' || block.phase === 'out';
+    if (!wantsFollow && !scaling) {
       out.push({
         startMs: block.startMs,
         endMs: block.endMs,
         base: { ...block.base },
-        followSamples: null,
+        motion: null,
       });
       continue;
     }
-    const samples: { tMs: number; offsetX: number; offsetY: number }[] = [];
-    let smoothedX = 0;
-    let smoothedY = 0;
-    let seeded = false;
+    const samples: PoseSample[] = [];
     for (let t = block.startMs; t < block.endMs; t += FOLLOW_SAMPLE_MS) {
-      // Map scene-relative → screen-track local time for cursor lookup.
-      const trackMs = scene.start + t - screenOffsetMs;
-      const raw = cursorAtMs(cursorTrack.samples, trackMs);
+      // Where the screen is *heading* this sample: the clip's own
+      // framing, or the cursor's if the clip follows it.
       let offsetX = block.base.offsetX;
       let offsetY = block.base.offsetY;
-      if (raw) {
-        const target = followOffset(
-          raw,
-          srcDim,
-          { width: targetW, height: targetH },
-          block.base,
-        );
-        if (!seeded) {
-          smoothedX = target.offsetX;
-          smoothedY = target.offsetY;
-          seeded = true;
-        } else {
-          smoothedX += FOLLOW_SMOOTH_ALPHA * (target.offsetX - smoothedX);
-          smoothedY += FOLLOW_SMOOTH_ALPHA * (target.offsetY - smoothedY);
+      if (wantsFollow) {
+        // Map scene-relative → screen-track local time for cursor lookup.
+        const trackMs = scene.start + t - screenOffsetMs;
+        const raw = cursorAtMs(cursorTrack.samples, trackMs);
+        if (raw) {
+          const target = followOffset(
+            raw,
+            srcDim,
+            { width: targetW, height: targetH },
+            block.base,
+          );
+          if (seededPanId !== block.panId) {
+            smoothedX = target.offsetX;
+            smoothedY = target.offsetY;
+            seededPanId = block.panId;
+          } else {
+            smoothedX += FOLLOW_SMOOTH_ALPHA * (target.offsetX - smoothedX);
+            smoothedY += FOLLOW_SMOOTH_ALPHA * (target.offsetY - smoothedY);
+          }
+          offsetX = smoothedX;
+          offsetY = smoothedY;
         }
-        offsetX = smoothedX;
-        offsetY = smoothedY;
       }
-      samples.push({ tMs: t, offsetX, offsetY });
+      if (block.clip && scaling) {
+        // And how far along the way it is. The curve is measured against
+        // the authored range, so a block a trim shortened samples a slice
+        // of the movement rather than a movement re-fitted to the cut.
+        //
+        // The pose handed in is the live heading, which on a follow clip
+        // is the smoothed cursor target for this very sample — the same
+        // thing `Preview.tsx` passes, so the transition lands exactly on
+        // what the smoother would have produced on its own.
+        const pose = screenPoseAt(
+          scenePose,
+          {
+            zoom: block.base.zoom,
+            offsetX,
+            offsetY,
+            transitionInMs: block.clip.transitionInMs,
+            transitionOutMs: block.clip.transitionOutMs,
+          },
+          {
+            start: block.clip.authoredStart - scene.start,
+            end: block.clip.authoredEnd - scene.start,
+          },
+          t,
+        );
+        samples.push({ tMs: t, ...pose });
+      } else {
+        samples.push({ tMs: t, zoom: block.base.zoom, offsetX, offsetY });
+      }
     }
     out.push({
       startMs: block.startMs,
@@ -395,7 +545,7 @@ function planScreenBlocks(
       // than one sample tick and the cursor lookup returned null — treat
       // that as "static" so the block doesn't pay the sendcmd overhead
       // for no benefit.
-      followSamples: samples.length > 0 ? samples : null,
+      motion: samples.length > 0 ? { samples, scales: scaling } : null,
     });
   }
   return out;
@@ -417,7 +567,7 @@ function planScreenBlocks(
  *
  * Returns null if there are no blocks (empty scene).
  */
-function screenBlocksGraph(
+export function screenBlocksGraph(
   blocks: ScreenBlock[],
   screenIdx: number,
   targetW: number,
@@ -459,40 +609,64 @@ function screenBlocksGraph(
         `duration=${durSec.toFixed(3)},setpts=PTS-STARTPTS[${trimLabel}]`,
     );
 
-    // Scale the trimmed stream once at the block's (constant) zoom.
     const fitFlag =
       b.base.fit === 'cover'
         ? 'force_original_aspect_ratio=increase'
         : 'force_original_aspect_ratio=decrease';
-    const zoom = Math.max(0.1, b.base.zoom);
-    const zW = Math.max(1, Math.round(targetW * zoom));
-    const zH = Math.max(1, Math.round(targetH * zoom));
+    // The pixel size the source is scaled to at a given zoom. Constant
+    // for a hold or baseline block; re-derived per sample on a
+    // transition block, where it is what makes the screen move.
+    const scaleDims = (zoom: number) => ({
+      w: Math.max(1, Math.round(targetW * Math.max(0.1, zoom))),
+      h: Math.max(1, Math.round(targetH * Math.max(0.1, zoom))),
+    });
 
     // Build the overlay position expression. For static blocks this is
-    // a constant. For follow blocks, the initial value is the first
+    // a constant. For a block that moves, the initial value is the first
     // sample's position and subsequent samples update x/y via sendcmd.
     const xFromOffset = (offX: number) =>
       `(${targetW}-w)/2+(${offX.toFixed(4)})*${targetW}`;
     const yFromOffset = (offY: number) =>
       `(${targetH}-h)/2+(${offY.toFixed(4)})*${targetH}`;
 
-    if (b.followSamples && b.followSamples.length > 0) {
+    if (b.motion) {
       // Re-base sample times to block-local seconds. sendcmd timestamps
       // are stream-time from the start of the filter's input, and after
       // setpts=PTS-STARTPTS that's 0 at the trim's first frame.
-      const samples = b.followSamples;
+      const { samples, scales } = b.motion;
       const baseMs = b.startMs;
-      // Each sample emits one sendcmd interval combining x and y. The
-      // sendcmd grammar is `INTERVAL CMD[,CMD,...]` with intervals
-      // separated by `;`. Command args are plain numeric expressions
-      // (no spaces, no semicolons), so no escaping is needed.
+      const first = samples[0];
+      // Every command names the block's own filter *instance*.
+      //
+      // Measured against the bundled ffmpeg rather than assumed: sendcmd
+      // dispatches with AVFILTER_CMD_FLAG_ONE, so a bare target like
+      // `overlay` resolves to the first matching filter in the whole
+      // graph and stops there. Every block's commands would land on
+      // block 0's overlay, and `scale w` would resize whichever scale
+      // ffmpeg parsed first — the cam bubble, in a bubble layout. The
+      // `filter@name` form gives each block a target of its own.
+      const scaleName = `zs${suffix}${i}`;
+      const overlayName = `zo${suffix}${i}`;
+      // Each sample emits one sendcmd interval combining every value
+      // that moves this frame. The sendcmd grammar is
+      // `INTERVAL CMD[,CMD,...]` with intervals separated by `;`.
+      // Command args are plain numeric expressions (no spaces, no
+      // semicolons), so no escaping is needed.
       const cmdParts: string[] = [];
       for (const s of samples) {
         const tSec = Math.max(0, (s.tMs - baseMs) / 1000).toFixed(3);
-        cmdParts.push(
-          `${tSec} overlay x ${xFromOffset(s.offsetX)},` +
-            `overlay y ${yFromOffset(s.offsetY)}`,
-        );
+        const cmds = [
+          `${overlayName} x ${xFromOffset(s.offsetX)}`,
+          `${overlayName} y ${yFromOffset(s.offsetY)}`,
+        ];
+        if (scales) {
+          // The zoom rides the same interval as the pan. They are one
+          // pose and a frame that got one without the other would be
+          // framed somewhere the creator never asked for.
+          const d = scaleDims(s.zoom);
+          cmds.push(`${scaleName} w ${d.w}`, `${scaleName} h ${d.h}`);
+        }
+        cmdParts.push(`${tSec} ${cmds.join(',')}`);
       }
       const cmdStr = cmdParts.join(';');
       // Plain background — no sendcmd here.
@@ -507,23 +681,32 @@ function screenBlocksGraph(
       // frames can flush over the scene's runtime. The result is the
       // overlay's x/y getting permanently stuck a few hundred samples
       // behind. Riding the 30 fps video stream gives us one command per
-      // output frame, exactly what we want for smooth panning.
+      // output frame, exactly what we want for smooth panning — and, on
+      // a transition block, for smooth scaling.
+      //
+      // The scale starts at the first sample's size rather than at the
+      // block's nominal zoom, so the frames before the first command
+      // fires are already the right size. Commands take effect on the
+      // frame after their timestamp, the same one-frame lag the overlay
+      // x/y stream has always had.
+      const initial = scaleDims(scales ? first.zoom : b.base.zoom);
       blockChains.push(
-        `[${trimLabel}]scale=${zW}:${zH}:${fitFlag},` +
+        `[${trimLabel}]scale@${scaleName}=${initial.w}:${initial.h}:${fitFlag},` +
           `sendcmd=c='${cmdStr}'[${scaleLabel}]`,
       );
       // eval=frame lets the overlay re-compile x/y every frame so
-      // sendcmd updates take effect. The initial x/y is the first
-      // sample's position so frames before the first sendcmd tick are
-      // already correctly placed.
-      const first = samples[0];
+      // sendcmd updates take effect — and so the `w`/`h` those
+      // expressions read follow the scale as it changes under them. The
+      // initial x/y is the first sample's position so frames before the
+      // first sendcmd tick are already correctly placed.
       blockChains.push(
-        `[${bgLabel}][${scaleLabel}]overlay=eval=frame:` +
+        `[${bgLabel}][${scaleLabel}]overlay@${overlayName}=eval=frame:` +
           `x=${xFromOffset(first.offsetX)}:` +
           `y=${yFromOffset(first.offsetY)}[${frLabel}]`,
       );
     } else {
       // Static block — plain scale + plain overlay, no sendcmd.
+      const { w: zW, h: zH } = scaleDims(b.base.zoom);
       blockChains.push(
         `[${trimLabel}]scale=${zW}:${zH}:${fitFlag}[${scaleLabel}]`,
       );
@@ -586,7 +769,7 @@ function run(args: string[], logTag: string, cwd?: string): Promise<void> {
  * are passed in. Produces a single `[outv]` labeled stream at canvas WxH.
  */
 function sceneFilterGraph(
-  scene: ExportRequest['scenes'][number],
+  scene: PlannedScene,
   canvasW: number,
   canvasH: number,
   orientation: ExportRequest['orientation'],
@@ -868,7 +1051,7 @@ async function renderScene(
  * to the millisecond, and two implementations of "the scene minus its
  * cuts" is precisely how they would stop agreeing.
  */
-function splitSceneByTrims(
+export function splitSceneByTrims(
   scene: ExportRequest['scenes'][number],
   cues: Cue[],
 ): SubScene[] {
@@ -890,11 +1073,23 @@ function splitSceneByTrims(
     // Clip zoom clips to the surviving range. A zoom overlapping the
     // boundary keeps the overlapping portion; a zoom fully inside a
     // cut is dropped.
+    //
+    // The range the creator drew rides along untouched. Without it a
+    // 900ms clip with 400/400 transitions, cut to 300ms here, would
+    // reach the block planner with transitions three times its own
+    // duration — an invalid clip manufactured downstream of every
+    // input-side constraint. Measuring the curve against the authored
+    // pair instead means a cut lands mid-transition and shows the zoom
+    // jump, which is what cutting there asked for; re-fitting the
+    // transitions into what survived would instead let a cut somewhere
+    // else on the timeline silently re-time a zoom already tuned.
     zoomClips: scene.zoomClips
       .map((c) => ({
         ...c,
         start: Math.max(c.start, range.start),
         end: Math.min(c.end, range.end),
+        authoredStart: c.start,
+        authoredEnd: c.end,
       }))
       .filter((c) => c.end > c.start),
     // trimClips are consumed by the split — no need to pass them

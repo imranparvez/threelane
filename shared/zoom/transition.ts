@@ -4,10 +4,9 @@
  *
  * Nothing here touches a canvas or an ffmpeg graph — a pose in, a pose
  * out. That is the point: the preview moves the screen by asking this
- * module where it should be, and the exporter is to move it by asking
- * the same function rather than by growing its own copy of the
- * arithmetic. Until it does, the export still cuts where the preview
- * eases.
+ * module where it should be, and the exporter moves it by asking the
+ * same function — sampled into its `sendcmd` stream rather than drawn —
+ * instead of growing its own copy of the arithmetic.
  */
 
 import type { AuthoredRange, ZoomClipPose, ZoomPose } from './types';

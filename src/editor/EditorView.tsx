@@ -659,6 +659,8 @@ function buildExportRequest(p: EditorProject, sceneCues: SceneCues[]) {
           offsetX: c.offsetX,
           offsetY: c.offsetY,
           followCursor: c.followCursor,
+          transitionInMs: c.transitionInMs,
+          transitionOutMs: c.transitionOutMs,
         })),
       trimClips: [...s.trimClips]
         .sort((a, b) => a.start - b.start)

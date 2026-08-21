@@ -167,6 +167,11 @@ export interface ExportZoomClip {
   offsetX: number;
   offsetY: number;
   followCursor: boolean;
+  /** How long the screen takes to scale into this clip's framing, and to
+   *  scale back out of it. Both live inside `[start, end]`, so they cost
+   *  the exporter nothing outside the range the creator drew. */
+  transitionInMs: number;
+  transitionOutMs: number;
 }
 
 export interface ExportTrimClip {

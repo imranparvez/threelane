@@ -27,8 +27,8 @@ const BLUR_SHUTTER_MS = 1000 / 30;
  * How many times the frame is drawn across that step, and the number the
  * export's `tmix` will have to use: differing sample counts between the
  * two renderers would be a parity gap chosen for no reason. The export
- * still cuts rather than blurs, so this is a contract for it to meet
- * rather than a description of what it does.
+ * moves the screen but does not yet smear it, so this is still a
+ * contract for it to meet rather than a description of what it does.
  *
  * Six samples spread across `BLUR_SHUTTER_MS` are six frames five
  * intervals apart, so `tmix=frames=6` covers the same window only at
