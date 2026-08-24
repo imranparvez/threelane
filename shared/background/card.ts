@@ -26,7 +26,7 @@ import type { CardMetrics, CardRect, CardShadow, Rect, Size } from './types';
 export const CARD_STYLE = {
   /** Gap between the card and its target rect, on all four sides. */
   paddingRatio: 0.06,
-  cornerRadiusRatio: 0.016,
+  cornerRadiusRatio: 32 / 1080,
   /** How far the shadow is dropped below the card. No X offset: the
    *  light is overhead, which is what every tool this is measured
    *  against does. */
