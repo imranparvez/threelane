@@ -17,6 +17,8 @@ import {
   tracksScenesUse,
 } from './captions';
 import type { SceneCues } from '@shared/captions';
+import { resolveBackground } from '@shared/background';
+import { BACKGROUND_FILES } from './backgrounds';
 import { Preview, type PreviewHandle } from './Preview';
 import { Timeline } from './Timeline';
 import { Inspector } from './Inspector';
@@ -240,6 +242,24 @@ export function EditorView({ projectId, onExit }: Props) {
     [editor],
   );
 
+  /**
+   * Pick a wallpaper — or None — and write the filename straight through
+   * to the manifest, the same way the captions toggle does and for the
+   * same reason: there is no save button, and the manifest is a couple of
+   * KB, so there is nothing worth batching.
+   */
+  const setBackground = useCallback(
+    (file: string | null) => {
+      const project = editor.project;
+      if (!project) return;
+      editor.setBackground(file);
+      platform
+        .saveProjectSettings(project.id, { background: file })
+        .catch((e) => console.warn('[background] could not persist choice:', e));
+    },
+    [editor],
+  );
+
   const startExport = useCallback(async () => {
     if (!editor.project) return;
     setExportState({ kind: 'running' });
@@ -409,6 +429,7 @@ export function EditorView({ projectId, onExit }: Props) {
             inspectorScene && editor.resetSceneTransform(inspectorScene.id, role)
           }
           onShowCursorOverlayChange={editor.setShowCursorOverlay}
+          onBackgroundChange={setBackground}
           captionsSupported={platform.capabilities.captions}
           onCaptionsEnabledChange={setCaptionsEnabled}
           captions={captions}
@@ -506,6 +527,7 @@ function buildProject(loaded: {
     canvas: { orientation: string };
     tracks: unknown[];
     captionsEnabled?: boolean;
+    background?: string | null;
   };
   trackUrls: Record<string, string>;
   location: string;
@@ -589,6 +611,11 @@ function buildProject(loaded: {
     // Absent on every project recorded before captions existed — which is
     // exactly what "opens normally, captions off" means. No migration.
     captionsEnabled: loaded.manifest.captionsEnabled === true,
+    // Resolved against what this build actually ships, so a manifest from
+    // another machine naming an image that isn't here opens as None
+    // rather than failing to open. Absent and null land there too, which
+    // is why every project recorded before this feature is untouched.
+    background: resolveBackground(loaded.manifest.background, BACKGROUND_FILES),
   };
 }
 

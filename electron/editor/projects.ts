@@ -87,6 +87,18 @@ export async function openProject(id: string) {
 }
 
 /**
+ * The editor-owned fields, as a patch. Every one is optional and only the
+ * ones present are written, so flipping one setting can never overwrite
+ * another with a stale copy of itself. Mirrors `ProjectSettings` on the
+ * renderer's side of the IPC — the two halves can't share a type without
+ * a `shared/` module for what is one interface with one caller.
+ */
+export interface ProjectSettingsPatch {
+  captionsEnabled?: boolean;
+  background?: string | null;
+}
+
+/**
  * Merge editor-owned settings into an existing manifest.
  *
  * Read-modify-write rather than a blind overwrite: recording owns most of
@@ -95,7 +107,7 @@ export async function openProject(id: string) {
  */
 export async function updateProjectSettings(
   id: string,
-  settings: { captionsEnabled?: boolean },
+  settings: ProjectSettingsPatch,
 ): Promise<void> {
   const safeId = path.basename(id);
   if (!safeId || safeId === '.' || safeId === '..') {
@@ -106,6 +118,12 @@ export async function updateProjectSettings(
   const manifest = JSON.parse(raw);
   if (settings.captionsEnabled !== undefined) {
     manifest.captionsEnabled = settings.captionsEnabled;
+  }
+  // Written as an explicit `null` for None rather than deleting the key.
+  // Both read as None, and a key that stays put is one a human editing
+  // this file by hand can see and fill in.
+  if (settings.background !== undefined) {
+    manifest.background = settings.background;
   }
   await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
 }

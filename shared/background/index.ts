@@ -13,5 +13,6 @@
  * shape this is to be held to once both sides draw the card.
  */
 
-export type { CardMetrics, CardRect, Rect, Size } from './types';
+export type { BackgroundChoice, CardMetrics, CardRect, Rect, Size } from './types';
 export { CARD_STYLE, cardMetrics, screenCardRect } from './card';
+export { backgroundCatalog, backgroundName, resolveBackground } from './catalog';

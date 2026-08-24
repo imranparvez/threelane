@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { roleTargetRect, screenCard } from './compositor';
+import { backgroundCoverRect, roleTargetRect, screenCard } from './compositor';
 import { CANVAS_PRESETS, type Layout, type Orientation } from './types';
 
 /**
@@ -69,5 +69,80 @@ describe('screenCard', () => {
     expect(landscape.x + landscape.w).toBeLessThanOrEqual(
       CANVAS_PRESETS.landscape.width / 2,
     );
+  });
+});
+
+/**
+ * The wallpaper's crop. One file has to cover-crop cleanly to all three
+ * canvas presets — that is the rule `assets/backgrounds/README.md` asks
+ * every image to obey — so this is the arithmetic that spends it.
+ */
+describe('backgroundCoverRect', () => {
+  /** The floor the README sets, and the shape the shipped set is at. */
+  const WALLPAPER = { width: 1920, height: 1920 };
+
+  /** Every image below has dimensions; the undecoded case is its own test. */
+  const cropOf = (image: { width: number; height: number }, canvas: typeof WALLPAPER) => {
+    const rect = backgroundCoverRect(image, canvas);
+    if (!rect) throw new Error(`no crop for ${image.width}x${image.height}`);
+    return rect;
+  };
+
+  it('fills a portrait canvas by cropping the sides, centred', () => {
+    const crop = cropOf(WALLPAPER, CANVAS_PRESETS.portrait);
+
+    // 9:16 out of a square: the full height is used and the width is
+    // trimmed evenly from both edges.
+    expect(crop.sh).toBeCloseTo(1920, 6);
+    expect(crop.sw).toBeCloseTo(1920 * (1080 / 1920), 6);
+    expect(crop.sy).toBeCloseTo(0, 6);
+    expect(crop.sx).toBeCloseTo((1920 - crop.sw) / 2, 6);
+  });
+
+  it('fills a landscape canvas by cropping top and bottom, centred', () => {
+    const crop = cropOf(WALLPAPER, CANVAS_PRESETS.landscape);
+
+    expect(crop.sw).toBeCloseTo(1920, 6);
+    expect(crop.sh).toBeCloseTo(1920 * (1080 / 1920), 6);
+    expect(crop.sx).toBeCloseTo(0, 6);
+    expect(crop.sy).toBeCloseTo((1920 - crop.sh) / 2, 6);
+  });
+
+  it('spends a square image whole on a square canvas', () => {
+    expect(backgroundCoverRect(WALLPAPER, CANVAS_PRESETS.square)).toEqual({
+      sx: 0,
+      sy: 0,
+      sw: 1920,
+      sh: 1920,
+    });
+  });
+
+  it('never samples outside the image, whatever shape it is', () => {
+    const shapes = [
+      { width: 4000, height: 1000 },
+      { width: 1000, height: 4000 },
+      { width: 1920, height: 1920 },
+    ];
+    for (const orientation of ORIENTATIONS) {
+      const canvas = CANVAS_PRESETS[orientation];
+      for (const image of shapes) {
+        const crop = cropOf(image, canvas);
+        const where = `${image.width}x${image.height} on ${orientation}`;
+
+        expect(crop.sx, where).toBeGreaterThanOrEqual(0);
+        expect(crop.sy, where).toBeGreaterThanOrEqual(0);
+        expect(crop.sx + crop.sw, where).toBeLessThanOrEqual(image.width + 1e-6);
+        expect(crop.sy + crop.sh, where).toBeLessThanOrEqual(image.height + 1e-6);
+        // Cover, so the crop is the canvas's shape and the image is
+        // scaled to it rather than letterboxed inside it.
+        expect(crop.sw / crop.sh, where).toBeCloseTo(canvas.width / canvas.height, 6);
+      }
+    }
+  });
+
+  it('reports nothing to draw while the image has no dimensions yet', () => {
+    // A decode that has not landed. The ground stays black for a frame
+    // rather than throwing a NaN rect at the canvas.
+    expect(backgroundCoverRect({ width: 0, height: 0 }, CANVAS_PRESETS.portrait)).toBeNull();
   });
 });

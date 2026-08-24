@@ -1,6 +1,7 @@
 import type { TrackKind } from '@/platform';
 import { cn } from '@/lib/utils';
 import { Section } from './InspectorSection';
+import { BackgroundSection } from './BackgroundSection';
 import { CaptionsSection } from './CaptionsSection';
 import { TranscriptPanel } from './TranscriptPanel';
 import { ZoomClipPanel } from './ZoomClipPanel';
@@ -45,6 +46,8 @@ interface Props {
   onTransformChange: (role: SourceRole, patch: Partial<SourceTransform>) => void;
   onTransformReset: (role: SourceRole) => void;
   onShowCursorOverlayChange: (show: boolean) => void;
+  /** Pick a bundled wallpaper by filename, or null for None. */
+  onBackgroundChange: (file: string | null) => void;
   onSceneFollowCursorChange: (follow: boolean) => void;
   onUpdateZoomClip: (clipId: string, patch: Partial<ZoomClip>) => void;
   onRemoveZoomClip: (clipId: string) => void;
@@ -79,6 +82,7 @@ export function Inspector({
   onTransformChange,
   onTransformReset,
   onShowCursorOverlayChange,
+  onBackgroundChange,
   onSceneFollowCursorChange,
   onUpdateZoomClip,
   onRemoveZoomClip,
@@ -200,6 +204,15 @@ export function Inspector({
           </span>
         </label>
       </Section>
+
+      {/* Project-wide, so it sits above the scene block rather than
+          inside it — same rule as Captions at the bottom of the rail,
+          and directly under Canvas because it is the most visible
+          decision in the edit. */}
+      <BackgroundSection
+        selected={project.background}
+        onSelect={onBackgroundChange}
+      />
 
       {view === 'scene' && scene ? (
         <>

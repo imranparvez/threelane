@@ -32,6 +32,19 @@ export interface CardRect extends Rect {
 }
 
 /**
+ * One wallpaper the picker can offer.
+ *
+ * `file` is the bare filename and the only thing that is ever persisted —
+ * `name` is derived from it for the grid and read by nobody else. The
+ * pair travels together so a tile can label itself without the picker
+ * having to keep a second list in step with the first.
+ */
+export interface BackgroundChoice {
+  file: string;
+  name: string;
+}
+
+/**
  * The card's fixed look, resolved for one canvas. Everything here is
  * derived from the canvas min dimension, so re-orienting a project moves
  * the card without restyling it.

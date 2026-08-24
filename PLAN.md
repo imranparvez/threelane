@@ -252,13 +252,17 @@ Multi-cam layouts source from: `laptop-screen`, `laptop-cam`, `mobile-cam`.
 │   ├── components/ui/        # shadcn primitives
 │   └── store/
 ├── shared/                   # compiled into BOTH halves
-│   └── captions/             # cue timing + styling, pure and dep-free
+│   ├── captions/             # cue timing + styling, pure and dep-free
+│   ├── zoom/                 # zoom-clip transition curve + motion blur
+│   └── background/           # wallpaper catalog + the screen's card rect
 ├── mobile-pwa/
 │   ├── index.html            # PWA shell served to phone
 │   ├── manifest.webmanifest
 │   ├── service-worker.ts
 │   └── icons/
-├── assets/fonts/             # bundled caption face
+├── assets/
+│   ├── fonts/                # bundled caption face
+│   └── backgrounds/          # bundled wallpapers, globbed into the picker
 ├── package.json
 └── electron-builder.yml
 ```

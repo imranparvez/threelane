@@ -13,6 +13,7 @@ import {
   openProject,
   projectsRoot,
   updateProjectSettings,
+  type ProjectSettingsPatch,
 } from './editor/projects';
 import { exportProject, type ExportRequest } from './editor/export';
 import {
@@ -116,7 +117,7 @@ export function registerIpc() {
     'editor:saveProjectSettings',
     async (
       _e,
-      payload: { projectId: string; settings: { captionsEnabled?: boolean } },
+      payload: { projectId: string; settings: ProjectSettingsPatch },
     ) => {
       await updateProjectSettings(payload.projectId, payload.settings);
     },

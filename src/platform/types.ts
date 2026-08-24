@@ -121,15 +121,27 @@ export interface ProjectManifest {
   /** Project-wide captions toggle. Absent on every project recorded before
    *  the feature existed, which is what lets them open untouched. */
   captionsEnabled?: boolean;
+  /** The wallpaper behind the recording — the bare filename of a bundled
+   *  image, or null for None. A bare string rather than a tagged object
+   *  because the manifest is hand-editable JSON and
+   *  `"background": "glass-tide.jpg"` is the line a human would write.
+   *  Absent and null both mean None, and a name this build doesn't ship
+   *  means None too. */
+  background?: string | null;
 }
 
 /**
  * Editor-owned settings the editor writes back to the manifest. Recording
  * fills the rest of the manifest in and never revisits it; these are the
  * fields that change after the recording is over.
+ *
+ * A patch, not a snapshot: every field is optional and only the ones
+ * present are merged, so flipping one setting can never overwrite
+ * another with a stale copy of itself.
  */
 export interface ProjectSettings {
-  captionsEnabled: boolean;
+  captionsEnabled?: boolean;
+  background?: string | null;
 }
 
 export interface CursorSample {

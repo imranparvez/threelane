@@ -20,6 +20,14 @@ import type {
  * else: the webcam bubble is not moving, so smearing it would be
  * inventing motion that isn't there. The cursor overlay and the captions
  * stay sharp for free, because the caller draws them after this returns.
+ *
+ * `background` is the wallpaper drawn behind everything, or null for
+ * None. `hasBackground` asks a different question — whether the screen
+ * shrinks to an inset card on top of it — and the two are separate
+ * arguments because they arrive in separate steps: the ground is painted
+ * now, the card is not drawn yet, so a wallpaper currently has the screen
+ * running edge to edge over it. They collapse into one argument the
+ * moment the card exists.
  */
 
 export interface CompositeSources {
@@ -167,6 +175,88 @@ function drawWithTransform(
   ctx.restore();
 }
 
+/**
+ * How a wallpaper is placed: filling the canvas, centred, and still.
+ *
+ * Cover rather than contain, because a background that letterboxed would
+ * put black bars back on the frame this feature exists to remove — which
+ * is also why `assets/backgrounds/README.md` asks for at least 1920x1920,
+ * so one file crops to portrait, landscape and square without a
+ * per-orientation variant. Still is a decision too: a background that
+ * drifted against a zooming screen is a different feature and a much
+ * harder parity problem.
+ */
+const BACKGROUND_FIT: SourceTransform = {
+  fit: 'cover',
+  zoom: 1,
+  offsetX: 0,
+  offsetY: 0,
+};
+
+/**
+ * The part of a wallpaper that lands on the canvas.
+ *
+ * Deliberately not its own arithmetic: this is `computeDrawRect` at the
+ * canvas's own rect under a fixed cover transform, which is exactly the
+ * crop `scale=…:increase,crop=W:H` will give ffmpeg. A second copy of
+ * cover-cropping here is the drift that would let the preview and the
+ * export disagree about where a wallpaper sits.
+ *
+ * Null while the image has no dimensions — a decode that has not landed —
+ * so the ground stays black for a frame rather than the canvas being
+ * handed an empty rect to stretch.
+ */
+export function backgroundCoverRect(
+  image: Size,
+  canvas: Size,
+): { sx: number; sy: number; sw: number; sh: number } | null {
+  const r = computeDrawRect(
+    image.width,
+    image.height,
+    0,
+    0,
+    canvas.width,
+    canvas.height,
+    BACKGROUND_FIT,
+  );
+  if (r.dw <= 0 || r.dh <= 0) return null;
+  return { sx: r.sx, sy: r.sy, sw: r.sw, sh: r.sh };
+}
+
+/**
+ * Paint the project's ground: the wallpaper, or the `#000` that was the
+ * only ground there has ever been.
+ *
+ * Black goes down first either way. It is what None is, and it is also
+ * what an image that has not decoded yet falls back to, so the frame is
+ * never left showing whatever the previous one drew.
+ */
+function drawGround(
+  ctx: CanvasRenderingContext2D,
+  canvas: CanvasSize,
+  background: HTMLImageElement | null,
+) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!background) return;
+  const crop = backgroundCoverRect(
+    { width: background.naturalWidth, height: background.naturalHeight },
+    canvas,
+  );
+  if (!crop) return;
+  ctx.drawImage(
+    background,
+    crop.sx,
+    crop.sy,
+    crop.sw,
+    crop.sh,
+    0,
+    0,
+    canvas.width,
+    canvas.height,
+  );
+}
+
 export function composite(
   ctx: CanvasRenderingContext2D,
   canvas: CanvasSize,
@@ -177,11 +267,14 @@ export function composite(
   screenT: SourceTransform,
   camT: SourceTransform,
   screenBlurSpread: number,
+  background: HTMLImageElement | null,
   hasBackground: boolean,
 ) {
   const { width: W, height: H } = canvas;
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, W, H);
+  // The wallpaper is the project's ground, not the screen's frame: it
+  // paints the whole canvas in every layout, including `cam-only` and
+  // `mobile-only` where there is no screen at all.
+  drawGround(ctx, canvas, background);
 
   const { screen, cam, mobile } = sources;
   // Where the screen goes is asked for rather than decided here: with a

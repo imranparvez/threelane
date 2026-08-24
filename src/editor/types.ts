@@ -208,6 +208,18 @@ export interface EditorProject {
    *  persisted back to the manifest — a transcript is expensive enough
    *  that losing the intent on reload would be its own bug. */
   captionsEnabled: boolean;
+  /** The wallpaper drawn behind everything: the bare filename of a
+   *  bundled image, or null for None. Persisted to the manifest like
+   *  `captionsEnabled`, because it is the most visible decision in the
+   *  edit and reverting it to black on reload would be a bug nobody
+   *  would report as anything but "it lost my background".
+   *
+   *  Project-wide rather than per-scene, deliberately: scenes are not
+   *  persisted at all, so a per-scene background would evaporate on
+   *  reload or force scene persistence to be invented as a side effect
+   *  of a styling feature. Always resolved against the shipped set on
+   *  open, so this never names a file the build doesn't have. */
+  background: string | null;
 }
 
 export function genSceneId(): string {

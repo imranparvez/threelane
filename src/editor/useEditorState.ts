@@ -332,6 +332,15 @@ export function useEditorState(initial: EditorProject | null) {
   }, []);
 
   /**
+   * Project-wide wallpaper — a bundled image's filename, or null for
+   * None. Persisting it is the caller's job, for the same reason
+   * captions' flag leaves that to the caller.
+   */
+  const setBackground = useCallback((background: string | null) => {
+    setProject((p) => (p ? { ...p, background } : p));
+  }, []);
+
+  /**
    * Toggle scene-wide cursor-follow. Zoom clips each keep their own
    * followCursor bit — this only affects the scene baseline (i.e. the
    * playhead is inside the scene but not inside any zoom clip).
@@ -556,6 +565,7 @@ export function useEditorState(initial: EditorProject | null) {
     deleteScene,
     setShowCursorOverlay,
     setCaptionsEnabled,
+    setBackground,
     setSceneFollowCursor,
     addZoomClip,
     updateZoomClip,

@@ -12,6 +12,7 @@ import {
 import type { Cue, SceneCues } from '@shared/captions';
 import { blurSpreadAt, screenPoseAt } from '@shared/zoom';
 import { cueAt } from './captions';
+import { backgroundUrl } from './backgrounds';
 import { drawCaptionLines, loadCaptionFont } from './captionRenderer';
 import type { EditorProject, Scene, SourceRole, SourceTransform } from './types';
 
@@ -78,6 +79,32 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
     y: 0,
     key: null,
   });
+
+  // The decoded wallpaper, held in a ref because the draw loop reads it
+  // every frame and must not be torn down and rebuilt when the creator
+  // clicks a different tile.
+  const backgroundRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    // Cleared first, so the ground is black until this wallpaper is
+    // actually decoded. That covers None, a name this build doesn't
+    // ship, and a load that never lands, with the one fallback they all
+    // mean — and it can never leave the previous choice on screen while
+    // the rail and the manifest both say a different one. In practice
+    // the picker has already decoded every image, so the gap is a frame.
+    backgroundRef.current = null;
+    const url = backgroundUrl(project.background);
+    if (!url) return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (!cancelled) backgroundRef.current = img;
+    };
+    img.src = url;
+    return () => {
+      cancelled = true;
+    };
+  }, [project.background]);
 
   useImperativeHandle(outerRef, () => ({
     get canvas() {
@@ -275,8 +302,11 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
           screenTransform,
           s.camTransform,
           screenBlurSpread,
-          // hasBackground. Nothing sets a background yet, so the screen
-          // is edge to edge and the card seam is the identity.
+          backgroundRef.current,
+          // hasBackground — whether the screen shrinks to a card. It does
+          // not yet: a wallpaper is painted behind a screen that still
+          // runs edge to edge over it, so the card seam is still the
+          // identity and every layout draws exactly as it did.
           false,
         );
 
