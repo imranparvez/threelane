@@ -625,18 +625,17 @@ function buildProject(loaded: {
  * user sees something filling the frame and can then pan. Same aspect:
  * contain (the natural "1:1 pixels" look).
  */
-function initialScreenTransform(
+export function initialScreenTransform(
   canvas: { width: number; height: number },
   screen: EditorTrack | undefined,
 ): SourceTransform {
-  const canvasAr = canvas.width / canvas.height;
-  // We don't know the source resolution until the media element loads,
-  // but the cam-vs-screen mismatch is almost always landscape-source +
-  // portrait-canvas, which is what we optimize for.
+  // With no background the screen is the only thing on the canvas, so it
+  // should fill the frame in every orientation — cover, not contain — or
+  // the user is greeted by black bars. The canvas aspect alone decides
+  // this: a square/landscape canvas with a landscape screen recording
+  // would otherwise letterbox instead of filling.
   if (!screen) return { ...DEFAULT_TRANSFORM };
-  // Portrait canvas + the common landscape screen recording → cover.
-  if (canvasAr < 1) return { fit: 'cover', zoom: 1, offsetX: 0, offsetY: 0 };
-  return { ...DEFAULT_TRANSFORM };
+  return { fit: 'cover', zoom: 1, offsetX: 0, offsetY: 0 };
 }
 
 function computeTotal(tracks: EditorTrack[], sessionStartMs: number): number {

@@ -361,6 +361,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
     return () => cancelAnimationFrame(raf);
   }, [
     project.canvas,
+    project.background,
     project.cursorTrack,
     project.tracks,
     project.sessionStartMs,
@@ -415,7 +416,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
       (e.target as HTMLElement).style.cursor = 'grabbing';
       e.preventDefault();
     },
-    [scene, onPan, project.canvas, mediaRef],
+    [scene, onPan, project.background, project.canvas, mediaRef],
   );
 
   useEffect(() => {
