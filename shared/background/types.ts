@@ -55,3 +55,20 @@ export interface CardMetrics {
   shadowOffsetYPx: number;
   shadowBlurPx: number;
 }
+
+/**
+ * The card's drop shadow, resolved for one canvas. Kept apart from the
+ * geometry so the preview and the exporter draw the *same* shadow rather
+ * than each re-deriving offset, blur and colour — the parity problem
+ * `shared/zoom` was built to prevent, and the reason this lives next to
+ * `screenCardRect` instead of in the canvas-only compositor. `color` is
+ * the raw wallpaper-side hex; the renderer composes it with `opacity`
+ * into an `rgba()` string, and the exporter keeps the two apart because
+ * ffmpeg wants them as separate filter arguments.
+ */
+export interface CardShadow {
+  color: string;
+  opacity: number;
+  blurPx: number;
+  offsetYPx: number;
+}

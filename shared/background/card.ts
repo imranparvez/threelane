@@ -8,7 +8,7 @@
  * prevent, the same reason `shared/zoom` holds the transition curve.
  */
 
-import type { CardMetrics, CardRect, Rect, Size } from './types';
+import type { CardMetrics, CardRect, CardShadow, Rect, Size } from './types';
 
 /**
  * The card's look, as fractions of the canvas min dimension. Nothing here
@@ -46,6 +46,23 @@ export function cardMetrics(canvas: Size): CardMetrics {
     radiusPx: minDim * CARD_STYLE.cornerRadiusRatio,
     shadowOffsetYPx: minDim * CARD_STYLE.shadowOffsetYRatio,
     shadowBlurPx: minDim * CARD_STYLE.shadowBlurRatio,
+  };
+}
+
+/**
+ * The card's drop shadow in pixels, for one canvas — the offset, blur and
+ * colour the renderer is to cast beneath the card. Everything here scales
+ * with the canvas min dimension (see `CARD_STYLE`), so the portrait,
+ * landscape and square presets get the identical shadow and re-orienting a
+ * project moves the card without restyling the depth under it.
+ */
+export function cardShadow(canvas: Size): CardShadow {
+  const { shadowOffsetYPx, shadowBlurPx } = cardMetrics(canvas);
+  return {
+    color: CARD_STYLE.shadowColor,
+    opacity: CARD_STYLE.shadowOpacity,
+    blurPx: shadowBlurPx,
+    offsetYPx: shadowOffsetYPx,
   };
 }
 

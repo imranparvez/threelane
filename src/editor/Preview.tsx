@@ -141,6 +141,11 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
         const cam = mediaRef.current['laptop-cam'];
         const mobile = mediaRef.current['mobile-cam'];
         const scrEl = screen as HTMLVideoElement | undefined;
+        // The card and the wallpaper are one decision: a chosen
+        // background shrinks the screen to an inset card over it, None
+        // leaves it edge to edge. Computed once so the compositor, the
+        // cursor overlay and drag-on-preview all see the same boolean.
+        const hasCard = project.background != null;
 
         // Resolve the active zoom clip for the screen, if any. When a
         // clip covers the current playhead, it replaces the screen's
@@ -303,11 +308,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
           s.camTransform,
           screenBlurSpread,
           backgroundRef.current,
-          // hasBackground — whether the screen shrinks to a card. It does
-          // not yet: a wallpaper is painted behind a screen that still
-          // runs edge to edge over it, so the card seam is still the
-          // identity and every layout draws exactly as it did.
-          false,
+          hasCard,
         );
 
         // Big cursor overlay — drawn after compositing so it sits on
@@ -322,7 +323,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
             s.layout === 'split-horizontal')
         ) {
           const source = sourceSize(scrEl);
-          const rect = screenCard(s.layout, project.canvas, source, false);
+          const rect = screenCard(s.layout, project.canvas, source, hasCard);
           const pos = cursorCanvasPos(
             cursorInSrc,
             source,
@@ -387,9 +388,12 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
       const canvasPxPerUnit = rect.width / project.canvas.width;
       // The screen is dragged within its card; the cam within its slot.
       const scrEl = mediaRef.current['screen'] as HTMLVideoElement | undefined;
+      // Same `hasCard` decision as the draw loop: a chosen background
+      // makes the screen draggable within the inset card, not the canvas.
+      const hasCard = project.background != null;
       const target =
         role === 'screen'
-          ? screenCard(scene.layout, project.canvas, sourceSize(scrEl), false)
+          ? screenCard(scene.layout, project.canvas, sourceSize(scrEl), hasCard)
           : roleTargetRect(role, scene.layout, project.canvas);
       const transform = role === 'screen' ? scene.screenTransform : scene.camTransform;
       dragStateRef.current = {

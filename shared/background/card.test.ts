@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CARD_STYLE, cardMetrics, screenCardRect } from './card';
+import { CARD_STYLE, cardMetrics, cardShadow, screenCardRect } from './card';
 
 const PORTRAIT = { width: 1080, height: 1920 };
 const LANDSCAPE = { width: 1920, height: 1080 };
@@ -150,5 +150,31 @@ describe('cardMetrics', () => {
     expect(big.radiusPx).toBeCloseTo(small.radiusPx * 2, 6);
     expect(big.shadowOffsetYPx).toBeCloseTo(small.shadowOffsetYPx * 2, 6);
     expect(big.shadowBlurPx).toBeCloseTo(small.shadowBlurPx * 2, 6);
+  });
+});
+
+describe('cardShadow', () => {
+  it('is the same on every orientation preset, so re-orienting does not restyle', () => {
+    expect(cardShadow(PORTRAIT)).toEqual(cardShadow(LANDSCAPE));
+    expect(cardShadow(PORTRAIT)).toEqual(cardShadow(SQUARE));
+  });
+
+  it('resolves the documented pixels and colour on a 1080 canvas', () => {
+    const s = cardShadow(PORTRAIT);
+    expect(Math.round(s.offsetYPx)).toBe(11);
+    expect(Math.round(s.blurPx)).toBe(43);
+    expect(s.color).toBe(CARD_STYLE.shadowColor);
+    expect(s.opacity).toBe(CARD_STYLE.shadowOpacity);
+  });
+
+  it('scales offset and blur with the canvas min dimension', () => {
+    const small = cardShadow({ width: 1080, height: 1920 });
+    const big = cardShadow({ width: 2160, height: 3840 });
+
+    expect(big.offsetYPx).toBeCloseTo(small.offsetYPx * 2, 6);
+    expect(big.blurPx).toBeCloseTo(small.blurPx * 2, 6);
+    // Colour and opacity are not canvas-relative.
+    expect(big.color).toBe(small.color);
+    expect(big.opacity).toBe(small.opacity);
   });
 });

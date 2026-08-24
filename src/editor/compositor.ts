@@ -1,5 +1,11 @@
 import { MOTION_BLUR_SAMPLES } from '@shared/zoom';
-import { screenCardRect, type CardRect, type Size } from '@shared/background';
+import {
+  cardShadow,
+  screenCardRect,
+  type CardRect,
+  type CardShadow,
+  type Size,
+} from '@shared/background';
 import type {
   BubbleCorner,
   CanvasSize,
@@ -22,12 +28,12 @@ import type {
  * stay sharp for free, because the caller draws them after this returns.
  *
  * `background` is the wallpaper drawn behind everything, or null for
- * None. `hasBackground` asks a different question — whether the screen
- * shrinks to an inset card on top of it — and the two are separate
- * arguments because they arrive in separate steps: the ground is painted
- * now, the card is not drawn yet, so a wallpaper currently has the screen
- * running edge to edge over it. They collapse into one argument the
- * moment the card exists.
+ * None. `hasBackground` is true exactly when a background is chosen — the
+ * screen then shrinks to an inset card on top of it, with a rounded clip
+ * and a soft drop shadow, rather than running edge to edge over the
+ * wallpaper. The two travel together: a project with no wallpaper has no
+ * card, and one with a wallpaper always does, so they are the same
+ * boolean computed once at the call site.
  */
 
 export interface CompositeSources {
@@ -257,6 +263,44 @@ function drawGround(
   );
 }
 
+/**
+ * The card's soft drop shadow, painted before the screen.
+ *
+ * The shadow is cast by filling the card's rounded shape with an opaque
+ * black — the fill is overdrawn by the screen in the next step, so the
+ * only thing left on the frame is the shadow itself. Overhead light, so
+ * no X offset; the offset and blur come from `cardShadow`, which scales
+ * them with the canvas. A momentary zoom-out can leave the screen short
+ * of filling the card, and then this black is what shows in the gap —
+ * which is the same ground a background-less frame has, so it never reads
+ * as a stray rectangle.
+ */
+function drawCardShadow(
+  ctx: CanvasRenderingContext2D,
+  card: CardRect,
+  shadow: CardShadow,
+) {
+  ctx.save();
+  ctx.shadowColor = hexToRgba(shadow.color, shadow.opacity);
+  ctx.shadowBlur = shadow.blurPx;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = shadow.offsetYPx;
+  ctx.fillStyle = '#000000';
+  ctx.beginPath();
+  ctx.roundRect(card.x, card.y, card.w, card.h, card.radius);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Compose a `CARD_STYLE.shadowColor` hex with its opacity into a canvas colour. */
+function hexToRgba(hex: string, alpha: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 export function composite(
   ctx: CanvasRenderingContext2D,
   canvas: CanvasSize,
@@ -289,6 +333,23 @@ export function composite(
       { width: screen.videoWidth, height: screen.videoHeight },
       hasBackground,
     );
+    // The card's decoration. Both steps key off `radius > 0`, which is
+    // the exact case `screenCardRect` returns for a real card — so a
+    // recording whose metadata has not loaded yet, or a background-less
+    // frame, draws no shadow and no clip and is pixel-identical to before.
+    if (card.radius > 0) {
+      drawCardShadow(ctx, card, cardShadow(canvas));
+    }
+    ctx.save();
+    if (card.radius > 0) {
+      // Frame order inside the card: the screen is clipped to the
+      // rounded rect, so its corners are the card's corners and never
+      // the rectangular canvas edge. The cursor overlay is drawn after
+      // this and is deliberately *not* clipped, so it can overhang.
+      ctx.beginPath();
+      ctx.roundRect(card.x, card.y, card.w, card.h, card.radius);
+      ctx.clip();
+    }
     drawWithTransform(
       ctx,
       screen,
@@ -299,6 +360,7 @@ export function composite(
       screenT,
       screenBlurSpread,
     );
+    ctx.restore();
   };
   const isPortrait = canvas.orientation === 'portrait';
   // The secondary slot (split/bubble) is either the laptop webcam or the
