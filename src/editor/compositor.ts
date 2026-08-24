@@ -1,4 +1,5 @@
 import { MOTION_BLUR_SAMPLES } from '@shared/zoom';
+import { screenCardRect, type CardRect, type Size } from '@shared/background';
 import type {
   BubbleCorner,
   CanvasSize,
@@ -176,12 +177,36 @@ export function composite(
   screenT: SourceTransform,
   camT: SourceTransform,
   screenBlurSpread: number,
+  hasBackground: boolean,
 ) {
   const { width: W, height: H } = canvas;
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
 
   const { screen, cam, mobile } = sources;
+  // Where the screen goes is asked for rather than decided here: with a
+  // background it is an inset card, without one it is the layout's own
+  // rect, and the three layouts that show a screen draw it identically
+  // either way.
+  const drawScreen = () => {
+    if (!screen) return;
+    const card = screenCard(
+      layout,
+      canvas,
+      { width: screen.videoWidth, height: screen.videoHeight },
+      hasBackground,
+    );
+    drawWithTransform(
+      ctx,
+      screen,
+      card.x,
+      card.y,
+      card.w,
+      card.h,
+      screenT,
+      screenBlurSpread,
+    );
+  };
   const isPortrait = canvas.orientation === 'portrait';
   // The secondary slot (split/bubble) is either the laptop webcam or the
   // phone, driven by scene.secondarySource. Fall back to whichever source
@@ -192,8 +217,7 @@ export function composite(
 
   switch (layout) {
     case 'screen-only':
-      if (screen)
-        drawWithTransform(ctx, screen, 0, 0, W, H, screenT, screenBlurSpread);
+      drawScreen();
       break;
     case 'cam-only':
       if (cam) drawWithTransform(ctx, cam, 0, 0, W, H, camT);
@@ -203,22 +227,22 @@ export function composite(
       if (mobile) drawWithTransform(ctx, mobile, 0, 0, W, H, camT);
       break;
     case 'split-horizontal': {
-      if (isPortrait) {
-        const h = H / 2;
-        if (screen)
-          drawWithTransform(ctx, screen, 0, 0, W, h, screenT, screenBlurSpread);
-        if (secondaryEl) drawWithTransform(ctx, secondaryEl, 0, h, W, h, camT);
-      } else {
-        const w = W / 2;
-        if (screen)
-          drawWithTransform(ctx, screen, 0, 0, w, H, screenT, screenBlurSpread);
-        if (secondaryEl) drawWithTransform(ctx, secondaryEl, w, 0, w, H, camT);
+      drawScreen();
+      // The secondary keeps the other half of the split untreated — the
+      // card is a screen-capture treatment and a webcam is not one.
+      if (secondaryEl) {
+        if (isPortrait) {
+          const h = H / 2;
+          drawWithTransform(ctx, secondaryEl, 0, h, W, h, camT);
+        } else {
+          const w = W / 2;
+          drawWithTransform(ctx, secondaryEl, w, 0, w, H, camT);
+        }
       }
       break;
     }
     case 'screen-with-bubble': {
-      if (screen)
-        drawWithTransform(ctx, screen, 0, 0, W, H, screenT, screenBlurSpread);
+      drawScreen();
       if (secondaryEl) {
         const longSide = Math.min(W, H) * BUBBLE_SIZE_RATIO;
         const margin = Math.min(W, H) * BUBBLE_MARGIN_RATIO;
@@ -290,4 +314,29 @@ export function roleTargetRect(
   }
   const w = W / 2;
   return role === 'screen' ? { x: 0, y: 0, w, h: H } : { x: w, y: 0, w, h: H };
+}
+
+/**
+ * Where the screen recording is drawn, for a layout and a canvas.
+ *
+ * The single answer to that question. The compositor draws into it,
+ * drag-on-preview converts pixel deltas against it, and the cursor
+ * overlay projects into it — three call sites that used to decide the
+ * screen's rect separately and had to agree by luck. With no background
+ * it is the layout's slot unchanged, so all three see exactly today's
+ * picture; with one it is the inset card, and none of them has to know
+ * the difference.
+ */
+export function screenCard(
+  layout: Layout,
+  canvas: CanvasSize,
+  source: Size,
+  hasBackground: boolean,
+): CardRect {
+  return screenCardRect(
+    roleTargetRect('screen', layout, canvas),
+    source,
+    canvas,
+    hasBackground,
+  );
 }

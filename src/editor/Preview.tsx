@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import type { MediaMap } from './usePlayback';
-import { composite, primaryRole, roleTargetRect } from './compositor';
+import { composite, primaryRole, roleTargetRect, screenCard } from './compositor';
 import {
   activeZoomClip,
   cursorAt,
@@ -33,6 +33,15 @@ interface Props {
 
 export interface PreviewHandle {
   canvas: HTMLCanvasElement | null;
+}
+
+/**
+ * The screen recording's intrinsic dimensions, or zeroes while its
+ * metadata is still loading. The card's shape comes from these, so the
+ * two places that ask for the card read them the same way.
+ */
+function sourceSize(el: HTMLVideoElement | null | undefined) {
+  return { width: el?.videoWidth ?? 0, height: el?.videoHeight ?? 0 };
 }
 
 /**
@@ -266,6 +275,9 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
           screenTransform,
           s.camTransform,
           screenBlurSpread,
+          // hasBackground. Nothing sets a background yet, so the screen
+          // is edge to edge and the card seam is the identity.
+          false,
         );
 
         // Big cursor overlay — drawn after compositing so it sits on
@@ -279,10 +291,11 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
             s.layout === 'screen-with-bubble' ||
             s.layout === 'split-horizontal')
         ) {
-          const rect = roleTargetRect('screen', s.layout, project.canvas);
+          const source = sourceSize(scrEl);
+          const rect = screenCard(s.layout, project.canvas, source, false);
           const pos = cursorCanvasPos(
             cursorInSrc,
-            { width: scrEl.videoWidth, height: scrEl.videoHeight },
+            source,
             { x: rect.x, y: rect.y, width: rect.w, height: rect.h },
             screenTransform,
           );
@@ -342,7 +355,12 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
       const rect = canvas.getBoundingClientRect();
       // Each CSS pixel corresponds to this many canvas units.
       const canvasPxPerUnit = rect.width / project.canvas.width;
-      const target = roleTargetRect(role, scene.layout, project.canvas);
+      // The screen is dragged within its card; the cam within its slot.
+      const scrEl = mediaRef.current['screen'] as HTMLVideoElement | undefined;
+      const target =
+        role === 'screen'
+          ? screenCard(scene.layout, project.canvas, sourceSize(scrEl), false)
+          : roleTargetRect(role, scene.layout, project.canvas);
       const transform = role === 'screen' ? scene.screenTransform : scene.camTransform;
       dragStateRef.current = {
         startX: e.clientX,
@@ -357,7 +375,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
       (e.target as HTMLElement).style.cursor = 'grabbing';
       e.preventDefault();
     },
-    [scene, onPan, project.canvas],
+    [scene, onPan, project.canvas, mediaRef],
   );
 
   useEffect(() => {
