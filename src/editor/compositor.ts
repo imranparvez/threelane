@@ -42,6 +42,44 @@ export interface CompositeSources {
   mobile: HTMLVideoElement | null;
 }
 
+/**
+ * An offscreen canvas at the frame's size, allocated lazily on first use
+ * and reused across frames so a zoom transition does not reallocate a
+ * full-canvas buffer every rAF tick.
+ *
+ * The screen is accumulated into it over black (see `drawWithTransform`)
+ * so its additive motion-blur samples sum to the box average over black
+ * and not over the wallpaper — which is exactly the invariant the blur
+ * depends on, and the reason the blur never runs straight onto the frame
+ * holding the background. `acquire` returns the same backing canvas on
+ * every call of the same size; a resize hands back a fresh one.
+ */
+export interface ScratchBuffer {
+  acquire(
+    width: number,
+    height: number,
+  ): { ctx: CanvasRenderingContext2D; canvas: HTMLCanvasElement };
+}
+
+/** The only production implementation: a single reused `<canvas>`. */
+export class ScratchCanvas implements ScratchBuffer {
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+
+  acquire(
+    width: number,
+    height: number,
+  ): { ctx: CanvasRenderingContext2D; canvas: HTMLCanvasElement } {
+    if (!this.canvas || this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas = document.createElement('canvas');
+      this.canvas.width = width;
+      this.canvas.height = height;
+      this.ctx = this.canvas.getContext('2d');
+    }
+    return { ctx: this.ctx!, canvas: this.canvas };
+  }
+}
+
 const BUBBLE_SIZE_RATIO = 0.25; // bubble's longest side = 25% of canvas
 const BUBBLE_MARGIN_RATIO = 0.04;
 
@@ -143,9 +181,17 @@ function drawSample(
  * Adding instead makes the six weights sum to exactly one, so the result
  * is the box average of the step, which is the same average `tmix` takes
  * and so the same picture the export is to arrive at by resampling.
- * Safe here only because the screen is the first thing drawn in every
- * branch that blurs, over the black fill and nothing else — a layer
- * underneath it would be added to rather than covered.
+ *
+ * This is only correct over black, and that is now guaranteed by the
+ * caller: `composite` renders the screen into the scratch canvas over
+ * black and composites the result onto the frame as a single
+ * source-over draw. So `globalCompositeOperation` is `'lighter'` here
+ * never touches the wallpaper or anything else drawn beneath the
+ * screen — a layer underneath would be added to rather than covered,
+ * which is the blow-toward-white a zoom over a background used to show.
+ * Draw this straight onto the frame only when the ground is already
+ * black (no background, no blur): every other path goes through the
+ * scratch.
  */
 function drawWithTransform(
   ctx: CanvasRenderingContext2D,
@@ -313,6 +359,7 @@ export function composite(
   screenBlurSpread: number,
   background: HTMLImageElement | null,
   hasBackground: boolean,
+  scratch: ScratchBuffer,
 ) {
   const { width: W, height: H } = canvas;
   // The wallpaper is the project's ground, not the screen's frame: it
@@ -340,6 +387,47 @@ export function composite(
     if (card.radius > 0) {
       drawCardShadow(ctx, card, cardShadow(canvas));
     }
+    // The floor: no background and no blur is the single draw call the
+    // feature started with — straight onto the black frame, no scratch
+    // canvas, no extra composite. Every heavier path goes through the
+    // scratch so the additive blur never meets the wallpaper.
+    const needsScratch = hasBackground || screenBlurSpread > 0;
+    if (!needsScratch) {
+      drawWithTransform(
+        ctx,
+        screen,
+        card.x,
+        card.y,
+        card.w,
+        card.h,
+        screenT,
+        screenBlurSpread,
+      );
+      return;
+    }
+    // Accumulate the screen into the scratch canvas over black. This is
+    // where the blur's `'lighter'` samples sum correctly; the result is
+    // then composited onto the frame once, below, as a single
+    // source-over draw — so the wallpaper underneath is covered, not
+    // added to. With a card the whole scratch (opaque black where the
+    // screen does not reach, the screen where it does) lands inside the
+    // rounded clip, which is why a zoom-out gap reads as the card's
+    // black ground rather than the wallpaper showing through.
+    const { ctx: sctx, canvas: scanvas } = scratch.acquire(W, H);
+    sctx.save();
+    sctx.fillStyle = '#000';
+    sctx.fillRect(0, 0, W, H);
+    drawWithTransform(
+      sctx,
+      screen,
+      card.x,
+      card.y,
+      card.w,
+      card.h,
+      screenT,
+      screenBlurSpread,
+    );
+    sctx.restore();
     ctx.save();
     if (card.radius > 0) {
       // Frame order inside the card: the screen is clipped to the
@@ -350,16 +438,7 @@ export function composite(
       ctx.roundRect(card.x, card.y, card.w, card.h, card.radius);
       ctx.clip();
     }
-    drawWithTransform(
-      ctx,
-      screen,
-      card.x,
-      card.y,
-      card.w,
-      card.h,
-      screenT,
-      screenBlurSpread,
-    );
+    ctx.drawImage(scanvas, 0, 0);
     ctx.restore();
   };
   const isPortrait = canvas.orientation === 'portrait';

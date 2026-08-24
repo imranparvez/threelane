@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import type { MediaMap } from './usePlayback';
-import { composite, primaryRole, roleTargetRect, screenCard } from './compositor';
+import { composite, primaryRole, roleTargetRect, screenCard, ScratchCanvas } from './compositor';
 import {
   activeZoomClip,
   cursorAt,
@@ -58,6 +58,11 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
   const wrapRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef(playheadMs);
   playheadRef.current = playheadMs;
+  // Reused across every rAF tick so a zoom transition does not allocate a
+  // full-canvas buffer per frame. The compositor renders the blurred
+  // screen into it over black, then composites onto the frame once.
+  const scratchRef = useRef<ScratchCanvas | null>(null);
+  if (scratchRef.current === null) scratchRef.current = new ScratchCanvas();
   // Read inside the rAF loop, which must not be torn down and rebuilt every
   // time a cue's text is corrected.
   const sceneCuesRef = useRef(sceneCues);
@@ -309,6 +314,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview(
           screenBlurSpread,
           backgroundRef.current,
           hasCard,
+          scratchRef.current!,
         );
 
         // Big cursor overlay — drawn after compositing so it sits on
