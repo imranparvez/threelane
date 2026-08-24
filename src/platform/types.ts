@@ -229,6 +229,18 @@ export interface ExportRequest {
     durationMs: number;
     filePath?: string;
     url?: string;
+    /**
+     * The recording's intrinsic pixel dimensions, populated by the
+     * renderer from the loaded `<video>` element. The export planner needs
+     * them to compute the screen's card, and it has no honest way to guess
+     * them — ffprobe would mean a second pass, and the preview already
+     * holds the truth. Absent (or zero) on a track that isn't the screen,
+     * and on the screen until its metadata has loaded; zero makes both
+     * renderers fall back to the edge-to-edge rect, so the two stay in
+     * step while the video is still buffering.
+     */
+    width?: number;
+    height?: number;
   }[];
   orientation: 'portrait' | 'landscape' | 'square';
   /** Cursor samples in screen-track-local ms. Used by the exporter to

@@ -20,6 +20,14 @@ import {
   type ZoomPose,
 } from '@shared/zoom';
 import { captionFontsDir, backgroundsDir } from '../captions/binary';
+import {
+  cardShadow,
+  screenCardRect,
+  type CardRect,
+  type CardShadow,
+  type Rect,
+  type Size,
+} from '@shared/background';
 
 /**
  * Scene-by-scene MP4 export.
@@ -106,6 +114,17 @@ export interface ExportRequest {
     offsetMs: number;
     durationMs: number;
     filePath?: string;
+    /**
+     * The recording's intrinsic pixel dimensions, populated by the
+     * renderer from the loaded `<video>` element. The export planner needs
+     * them to compute the screen's card, and it has no honest way to guess
+     * them. Absent (or zero) on a track that isn't the screen, and on the
+     * screen until its metadata has loaded; zero makes both renderers fall
+     * back to the edge-to-edge rect, so they stay in step while the video
+     * is still buffering.
+     */
+    width?: number;
+    height?: number;
   }[];
   orientation: 'portrait' | 'landscape' | 'square';
   /** Recorded cursor samples (ms are screen-track local, not output). The
@@ -959,6 +978,172 @@ function run(args: string[], logTag: string, cwd?: string): Promise<void> {
 }
 
 /**
+ * The screen's slot within the canvas, per layout — the rect
+ * `roleTargetRect('screen', …)` returns in the preview. Kept here as a
+ * second, independent copy so the parity test can compare it against the
+ * preview's without either side importing the other; both call
+ * `screenCardRect` from `@shared/background`, and the only thing this file
+ * is allowed to disagree with the preview about is this rectangle.
+ *
+ * Only the three layouts that draw a screen have a slot; the cam-only and
+ * mobile-only layouts never reach here with a screen, so they are absent.
+ */
+export function screenSlotRect(
+  layout: 'screen-only' | 'split-horizontal' | 'screen-with-bubble',
+  canvas: { width: number; height: number },
+  orientation: 'portrait' | 'landscape' | 'square',
+): Rect {
+  const W = canvas.width;
+  const H = canvas.height;
+  // Mirror `roleTargetRect` in the preview exactly: square splits
+  // side-by-side like landscape, not top/bottom. The card's slot has to
+  // match the preview's or the parity test fails by construction.
+  const isPortrait = orientation === 'portrait';
+  if (layout === 'screen-only' || layout === 'screen-with-bubble') {
+    return { x: 0, y: 0, w: W, h: H };
+  }
+  // split-horizontal
+  return isPortrait ? { x: 0, y: 0, w: W, h: Math.floor(H / 2) } : { x: 0, y: 0, w: Math.floor(W / 2), h: H };
+}
+
+/**
+ * Where the screen recording is drawn and how rounded its corners are, for
+ * one scene — the export planner's answer to `screenCard` in the preview.
+ *
+ * Both sides end at `screenCardRect` from `@shared/background`; this is the
+ * export's path to it, and the parity test pins the two together by asking
+ * for this and for the preview's `screenCard` over the same scene and
+ * source and asserting they agree within an epsilon. Deriving the rect
+ * twice from different inputs is exactly the drift the shared module was
+ * built to prevent.
+ */
+export function sceneCardRect(
+  layout: 'screen-only' | 'split-horizontal' | 'screen-with-bubble',
+  canvas: { width: number; height: number },
+  source: Size,
+  hasBackground: boolean,
+  orientation: 'portrait' | 'landscape' | 'square',
+): CardRect {
+  return screenCardRect(
+    screenSlotRect(layout, canvas, orientation),
+    source,
+    canvas,
+    hasBackground,
+  );
+}
+
+/**
+ * The rounded-box mask, the decision-carrying part of the card.
+ *
+ * Built as a grayscale mask on a solid-colour source via `geq`, exactly
+ * the technique the circular bubble already established — white inside the
+ * rounded rect, black outside — then `alphamerge`d onto the card. The
+ * expression is the rounded-box distance field rather than the circle's
+ * plain `hypot`: a point is inside when its distance to the rect's nearest
+ * edge is within the corner radius. Both the card's corners and its shadow
+ * are cut from this one mask, which is what keeps the shadow's shape from
+ * drifting away from the card's as either changes.
+ *
+ * `W`/`H` are ffmpeg's own frame-width/height variables, so the mask is
+ * sized by the source it is built on (the card's own pixels) and the
+ * radius is the only thing threaded through from the card metrics.
+ */
+function roundedBoxMask(
+  cardW: number,
+  cardH: number,
+  radius: number,
+  durSec: number,
+  label: string,
+): string {
+  const r = radius.toFixed(4);
+  return (
+    `color=c=black:s=${cardW}x${cardH}:d=${durSec.toFixed(3)},` +
+    `geq=lum='if(lte(hypot(max(0,abs(X-W/2)-(W/2-${r})),` +
+    `max(0,abs(Y-H/2)-(H/2-${r}))),${r}),255,0)'[${label}]`
+  );
+}
+
+/**
+ * Build a region stream that draws the screen as an inset, rounded,
+ * shadowed card over its ground — matching the preview's card one filter
+ * step at a time.
+ *
+ * The card is the screen stream rendered at the card's own size (black
+ * behind it, so its corners are transparent once the mask lands), rounded
+ * by `alphamerge`, then overlaid onto the ground at the card's position.
+ * The shadow is that same mask, blurred at the shadow blur radius,
+ * tinted black at the shadow's opacity and dropped at the shadow offset —
+ * built first and laid down before the card so the card floats on top of
+ * it exactly as the preview's `drawCardShadow` does.
+ *
+ * `cardX`/`cardY` are the card's top-left within the region (the screen's
+ * slot), not within the canvas; the caller subtracts the slot's origin so
+ * the overlay lands where the card actually sits.
+ */
+function cardOverGround(
+  innerScreen: { chain: string; outLabel: string },
+  cardW: number,
+  cardH: number,
+  radius: number,
+  shadow: CardShadow,
+  regionW: number,
+  regionH: number,
+  cardX: number,
+  cardY: number,
+  /** The region's ground — a wallpaper crop, or undefined for black. When
+   *  undefined the card still draws, over black, so a chosen background
+   *  whose file is missing exports the same picture the preview shows. */
+  groundLabel: string | undefined,
+  suffix: string,
+  durSec: number,
+): { chain: string; outLabel: string } {
+  const parts: string[] = [];
+  // The ground behind the card. Reused from the scene's wallpaper crop when
+  // there is one; black otherwise (no dead ground chain in the no-file
+  // case, so a project whose wallpaper didn't load is unchanged minus its
+  // wallpaper).
+  let ground = groundLabel;
+  if (!ground) {
+    ground = `gnd_${suffix}`;
+    parts.push(
+      `color=c=black:s=${regionW}x${regionH}:d=${durSec.toFixed(3)},` +
+        `format=yuv420p[${ground}]`,
+    );
+  }
+  // The rounded screen, cut from one mask shared with the shadow.
+  const mask = `m_${suffix}`;
+  parts.push(roundedBoxMask(cardW, cardH, radius, durSec, mask));
+  const rounded = `cr_${suffix}`;
+  parts.push(`[${innerScreen.outLabel}][${mask}]alphamerge[${rounded}]`);
+  // The shadow: that same mask placed at the shadow offset on a white
+  // field, then composited as the alpha of a black field, blurred, and
+  // dropped to the shadow's opacity. Building both from one mask is what
+  // keeps the shadow's shape and the card's shape from drifting apart.
+  const shadowWhite = `sw_${suffix}`;
+  const shadowBlack = `sb_${suffix}`;
+  const shadowSil = `sil_${suffix}`;
+  const shadowA = `sa_${suffix}`;
+  const shadowBlur = `sblur_${suffix}`;
+  const shadowFinal = `sf_${suffix}`;
+  const sOffY = (cardY + shadow.offsetYPx).toFixed(1);
+  const blurSigma = Math.max(0.5, shadow.blurPx).toFixed(2);
+  parts.push(
+    `color=c=white:s=${regionW}x${regionH}:d=${durSec.toFixed(3)}[${shadowWhite}];` +
+      `[${shadowWhite}][${mask}]overlay=${cardX}:${sOffY}[${shadowSil}];` +
+      `color=c=black:s=${regionW}x${regionH}:d=${durSec.toFixed(3)}[${shadowBlack}];` +
+      `[${shadowBlack}][${shadowSil}]alphamerge[${shadowA}];` +
+      `[${shadowA}]gblur=sigma=${blurSigma}[${shadowBlur}];` +
+      `[${shadowBlur}]colorchannelmixer=aa=${shadow.opacity.toFixed(3)}[${shadowFinal}]`,
+  );
+  // Card over ground, shadow beneath it.
+  const afterShadow = `ash_${suffix}`;
+  parts.push(`[${ground}][${shadowFinal}]overlay=0:0[${afterShadow}]`);
+  const outLabel = `card_${suffix}`;
+  parts.push(`[${afterShadow}][${rounded}]overlay=${cardX}:${cardY}[${outLabel}]`);
+  return { chain: parts.join(';'), outLabel: `[${outLabel}]` };
+}
+
+/**
  * Build the filter graph for one scene using the transform helper.
  * Video input indices (set by the caller) and which sources are present
  * are passed in. Produces a single `[outv]` labeled stream at canvas WxH.
@@ -983,6 +1168,20 @@ export function sceneFilterGraph(
   /** Label the composed video stream is published under. Captions, when
    *  present, consume it and republish as `[${out}]`. */
   out: string,
+  /** The screen recording's intrinsic pixel dimensions, from the export
+   *  request's screen track. Carries the card's shape, so the export draws
+   *  the same card the preview did. Zero (or absent) until the renderer's
+   *  `<video>` metadata loads — both renderers then fall back to the
+   *  edge-to-edge rect, so the export is never caught guessing. */
+  screenSource: { width: number; height: number },
+  /**
+   * Whether a background was chosen, from the project's `background` field.
+   * Decides the card independently of whether the wallpaper file resolved:
+   * a chosen background draws the card even over black, matching the
+   * preview. Untouched (false) for None, so a project with no background
+   * exports exactly as it did before this feature.
+   */
+  hasBackground: boolean,
 ): string {
   const layout = scene.layout;
   const durSec = (scene.end - scene.start) / 1000;
@@ -1087,8 +1286,71 @@ export function sceneFilterGraph(
     );
   };
 
+  /**
+   * The screen region for this layout: the card when a background was
+   * chosen (and the recording's dimensions are known), or the unchanged
+   * edge-to-edge screen over its ground otherwise. `(slotX, slotY)` is the
+   * screen's slot top-left within the canvas, so the card can be placed in
+   * region coordinates by subtracting it before the overlay.
+   */
+  const screenRegion = (
+    slotX: number,
+    slotY: number,
+    targetW: number,
+    targetH: number,
+    suffix: string,
+  ): { chain: string; outLabel: string } | null => {
+    if (screenIdx === null) return null;
+    const source: Size = {
+      width: screenSource.width,
+      height: screenSource.height,
+    };
+    const card = screenCardRect(
+      { x: slotX, y: slotY, w: targetW, h: targetH },
+      source,
+      { width: canvasW, height: canvasH },
+      hasBackground,
+    );
+    // The preview only rounds and shadows the card when it has a radius,
+    // which is exactly the case `screenCardRect` returns for a real card.
+    // With no radius — no source yet, or a slot with no room to inset — the
+    // preview draws the screen edge to edge, so we take the same
+    // unchanged path and never introduce a card the preview wouldn't.
+    if (hasBackground && card.radius > 0) {
+      // ffmpeg wants integer frame sizes; the preview draws the same rect
+      // at sub-pixel precision, so round only the canvas dimensions and
+      // keep the position and radius as the exact floats `screenCardRect`
+      // returned. A sub-pixel shrink is what the parity assertion's epsilon
+      // is for, and rounding the position would visibly nudge the card.
+      const cw = Math.max(1, Math.round(card.w));
+      const ch = Math.max(1, Math.round(card.h));
+      const inner = buildScreenStream(cw, ch, `${suffix}_card`, undefined);
+      if (!inner) return null;
+      return cardOverGround(
+        inner,
+        cw,
+        ch,
+        card.radius,
+        cardShadow({ width: canvasW, height: canvasH }),
+        targetW,
+        targetH,
+        card.x - slotX,
+        card.y - slotY,
+        regionGround(slotX, slotY, targetW, targetH),
+        suffix,
+        durSec,
+      );
+    }
+    return buildScreenStream(
+      targetW,
+      targetH,
+      suffix,
+      regionGround(slotX, slotY, targetW, targetH),
+    );
+  };
+
   if (layout === 'screen-only' && screenIdx !== null) {
-    const stream = buildScreenStream(canvasW, canvasH, 'screen', regionGround(0, 0, canvasW, canvasH));
+    const stream = screenRegion(0, 0, canvasW, canvasH, 'screen');
     if (!stream) return finalGround();
     return `${prefix()}${stream.chain};${stream.outLabel}copy[${out}]`;
   }
@@ -1105,10 +1367,13 @@ export function sceneFilterGraph(
     return `${prefix()}${chain};${outLabel}copy[${out}]`;
   }
   if (layout === 'split-horizontal' && screenIdx !== null && camIdx !== null) {
-    const isPortrait = orientation === 'portrait' || orientation === 'square';
+    // Square splits side-by-side, matching `roleTargetRect` in the preview
+    // (and `screenSlotRect` above) so the card lands where the creator saw
+    // it. Portrait-only, not portrait-or-square: square is landscape-like.
+    const isPortrait = orientation === 'portrait';
     const halfW = isPortrait ? canvasW : Math.floor(canvasW / 2);
     const halfH = isPortrait ? Math.floor(canvasH / 2) : canvasH;
-    const s = buildScreenStream(halfW, halfH, 'screen', regionGround(0, 0, halfW, halfH));
+    const s = screenRegion(0, 0, halfW, halfH, 'screen');
     if (!s) return finalGround();
     const cRx = isPortrait ? 0 : halfW;
     const cRy = isPortrait ? halfH : 0;
@@ -1137,7 +1402,7 @@ export function sceneFilterGraph(
       scene.bubbleCorner === 'bl' || scene.bubbleCorner === 'br'
         ? canvasH - bubble - margin
         : margin;
-    const s = buildScreenStream(canvasW, canvasH, 'screen', regionGround(0, 0, canvasW, canvasH));
+    const s = screenRegion(0, 0, canvasW, canvasH, 'screen');
     if (!s) return finalGround();
     const c = transformedSource(
       `${camIdx}:v`,
@@ -1290,6 +1555,15 @@ async function renderScene(
     screenTrack?.offsetMs ?? 0,
     bgIdx,
     subtitleFile ? 'vcomp' : 'outv',
+    {
+      width: screenTrack?.width ?? 0,
+      height: screenTrack?.height ?? 0,
+    },
+    // A chosen background draws the card, whether or not its wallpaper
+    // file resolved — matching the preview, which draws the card over
+    // black when the image is missing. `req.background` is exactly the
+    // manifest decision the preview keys `hasCard` off of.
+    req.background != null,
   );
   const captionFilter = subtitleFile
     ? `[vcomp]subtitles=filename=${subtitleFile}:fontsdir=${FONTS_SUBDIR}[outv]`

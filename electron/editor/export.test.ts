@@ -765,6 +765,8 @@ describe('sceneFilterGraph ground', () => {
       0,
       3,
       'outv',
+      { width: 0, height: 0 },
+      false,
     );
     // The ground opens on the image input, scaled to cover and cropped to
     // the canvas — the exact crop `backgroundCoverRect` gives the preview.
@@ -789,6 +791,8 @@ describe('sceneFilterGraph ground', () => {
       0,
       null,
       'outv',
+      { width: 0, height: 0 },
+      false,
     );
     // Identical to the graph shipped before this feature.
     expect(g).toContain('color=c=black:s=1080x1920');
@@ -808,6 +812,8 @@ describe('sceneFilterGraph ground', () => {
       0,
       2,
       'outv',
+      { width: 0, height: 0 },
+      false,
     );
     expect(g).toContain(
       '[2:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920',
@@ -827,6 +833,8 @@ describe('sceneFilterGraph ground', () => {
       0,
       2,
       'outv',
+      { width: 0, height: 0 },
+      false,
     );
     // Portrait split: screen on the top half, cam on the bottom half —
     // the ground is cropped to each so the wallpaper stays continuous.
@@ -846,9 +854,187 @@ describe('sceneFilterGraph ground', () => {
       0,
       3,
       'outv',
+      { width: 0, height: 0 },
+      false,
     );
     // Segmented screens still draw over the wallpaper, not black.
     expect(g).toContain('[ground][scscreen');
     expect(g).not.toContain('color=c=black');
+  });
+});
+
+/**
+ * The filter graph the export renders the card through — the same
+ * rounded-box `geq` mask and the same blurred, 30%-black shadow the
+ * preview draws, built once and shared between the card and its shadow.
+ */
+describe('sceneFilterGraph draws the card', () => {
+  const SOURCE = { width: 2560, height: 1440 };
+
+  /** A screen-only graph with a chosen background and a known wallpaper. */
+  function cardGraph(overrides: Partial<ExportRequest['scenes'][number]> = {}) {
+    return sceneFilterGraph(
+      planned({ layout: 'screen-only', ...overrides }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      null,
+      undefined,
+      0,
+      3, // wallpaper input present
+      'outv',
+      SOURCE,
+      true,
+    );
+  }
+
+  it('rounds the card with the shared box distance field', () => {
+    const g = cardGraph();
+    // The card's corners are cut by `alphamerge` of the rounded-box mask —
+    // the exact technique the bubble uses, with the box distance field in
+    // place of the circle's plain `hypot`.
+    expect(g).toContain('alphamerge');
+    expect(g).toContain(
+      "geq=lum='if(lte(hypot(max(0,abs(X-W/2)-(W/2-17.2800))," +
+        "max(0,abs(Y-H/2)-(H/2-17.2800))),17.2800),255,0)'",
+    );
+  });
+
+  it('lays a blurred 30%-black shadow down before the card', () => {
+    const g = cardGraph();
+    // The shadow is the card's mask blurred and dropped to the card
+    // style's 0.3 opacity. The blur radius is the card style's
+    // `shadowBlurRatio` (0.04) of the canvas min dimension (1080) → 43.2px.
+    expect(g).toContain('gblur=sigma=43.20');
+    expect(g).toContain('colorchannelmixer=aa=0.300');
+  });
+
+  it('composites the card onto its ground, not the screen onto the ground', () => {
+    const g = cardGraph();
+    // The screen no longer composites straight onto the wallpaper; it is
+    // wrapped in the card (and the shadow) first.
+    expect(g).not.toContain('[ground][scscreen0]overlay');
+    expect(g).toContain('[ground][sf_screen]overlay');
+  });
+
+  it('draws the card in split and bubble layouts too', () => {
+    // Split and bubble need a cam input present, or the branch falls back
+    // to the bare ground. Provide one so the screen still renders as a card.
+    const split = sceneFilterGraph(
+      planned({ layout: 'split-horizontal' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      1,
+      undefined,
+      0,
+      3,
+      'outv',
+      SOURCE,
+      true,
+    );
+    const bubble = sceneFilterGraph(
+      planned({ layout: 'screen-with-bubble' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      1,
+      undefined,
+      0,
+      3,
+      'outv',
+      SOURCE,
+      true,
+    );
+    expect(split).toContain('colorchannelmixer=aa=0.300');
+    expect(bubble).toContain('colorchannelmixer=aa=0.300');
+  });
+
+  it('leaves None (hasBackground false) rendering the screen edge to edge', () => {
+    // A project with no background must export exactly as it did before
+    // this feature — the screen composites straight onto the wallpaper or
+    // black, and no card mask or shadow appears.
+    const g = sceneFilterGraph(
+      planned({ layout: 'screen-only' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      null,
+      undefined,
+      0,
+      3,
+      'outv',
+      SOURCE,
+      false,
+    );
+    expect(g).toContain('[ground][scscreen0]overlay');
+    expect(g).not.toContain('colorchannelmixer=aa=0.300');
+    expect(g).not.toContain('gblur=sigma');
+  });
+
+  it('draws no card while the source dimensions are still zero', () => {
+    // The preview holds off the card until the video reports its size, and
+    // the export must too — no guessed card over a buffering frame.
+    const g = sceneFilterGraph(
+      planned({ layout: 'screen-only' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      null,
+      undefined,
+      0,
+      3,
+      'outv',
+      { width: 0, height: 0 },
+      true,
+    );
+    expect(g).toContain('[ground][scscreen0]overlay');
+    expect(g).not.toContain('colorchannelmixer=aa=0.300');
+  });
+
+  it('leaves split and bubble None exports card-free too', () => {
+    // The "no card in None" guarantee has to hold for every layout the
+    // card draws in, not just screen-only — a project with no background
+    // exports exactly as it did before this feature everywhere.
+    const split = sceneFilterGraph(
+      planned({ layout: 'split-horizontal' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      1,
+      undefined,
+      0,
+      3,
+      'outv',
+      SOURCE,
+      false,
+    );
+    const bubble = sceneFilterGraph(
+      planned({ layout: 'screen-with-bubble' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      1,
+      undefined,
+      0,
+      3,
+      'outv',
+      SOURCE,
+      false,
+    );
+    for (const g of [split, bubble]) {
+      expect(g).not.toContain('colorchannelmixer=aa=0.300');
+      expect(g).not.toContain('gblur=sigma');
+    }
+    // The screen still composites straight onto its region ground.
+    expect(split).toContain('[gnd_0_0_1080_960][scscreen0]overlay');
+    expect(bubble).toContain('[ground][scscreen0]overlay');
   });
 });

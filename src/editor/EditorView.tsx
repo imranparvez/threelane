@@ -9,7 +9,7 @@ import {
   defaultSecondarySource,
   useEditorState,
 } from './useEditorState';
-import { usePlayback } from './usePlayback';
+import { usePlayback, type MediaMap } from './usePlayback';
 import { useCaptions } from './useCaptions';
 import {
   applyTranscriptEdits,
@@ -264,7 +264,7 @@ export function EditorView({ projectId, onExit }: Props) {
     if (!editor.project) return;
     setExportState({ kind: 'running' });
     try {
-      const req = buildExportRequest(editor.project, sceneCues);
+      const req = buildExportRequest(editor.project, sceneCues, playback.mediaRef);
       const res = await platform.exportProject(req);
       if ('cancelled' in res && res.cancelled) {
         setExportState({ kind: 'idle' });
@@ -658,7 +658,22 @@ function extendTrailingSceneToTotal(
   return next;
 }
 
-function buildExportRequest(p: EditorProject, sceneCues: SceneCues[]) {
+function buildExportRequest(
+  p: EditorProject,
+  sceneCues: SceneCues[],
+  mediaRef: React.MutableRefObject<MediaMap>,
+) {
+  // The screen recording's intrinsic dimensions, straight from the loaded
+  // <video> element. The export planner needs them to size the card, and
+  // the renderer is the only side that has them — ffprobe would be a
+  // second pass and a guess. While the video is still buffering the
+  // element reports zero, which makes both renderers fall back to the
+  // edge-to-edge rect, so the export is never caught inventing a card.
+  const screenEl = mediaRef.current['screen'] as HTMLVideoElement | undefined;
+  const screenSize = {
+    width: screenEl?.videoWidth ?? 0,
+    height: screenEl?.videoHeight ?? 0,
+  };
   return {
     projectId: p.id,
     projectName: p.name,
@@ -700,6 +715,9 @@ function buildExportRequest(p: EditorProject, sceneCues: SceneCues[]) {
       durationMs: t.durationMs,
       filePath: t.url, // Electron main rewrites this to an absolute path.
       url: t.url,
+      // Only the screen track carries real dimensions; the others stay
+      // absent so the planner never mistakes a cam for a recording.
+      ...(t.kind === 'screen' ? screenSize : {}),
     })),
     cursorTrack: p.cursorTrack
       ? {
