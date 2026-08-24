@@ -32,6 +32,15 @@ extraResources:
     to: fonts
     filter:
       - '*.ttf'
+  # backgrounds/ — the bundled wallpapers. The renderer imports them
+  # through Vite, but the exporter hands ffmpeg a real filesystem path,
+  # so a project renders identically on macOS, Windows, and Linux. Same
+  # job as fonts/, and the same `extraResources` treatment.
+  - from: assets/backgrounds
+    to: backgrounds
+    filter:
+      - '*.jpg'
+      - '*.png'
 # Icon is picked up automatically from build/icon.png (electron-builder
 # convention). Keep a 1024x1024 PNG there; .icns is generated if absent.
 mac:

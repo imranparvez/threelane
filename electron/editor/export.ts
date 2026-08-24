@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ffmpegBinary } from '../ffmpeg';
@@ -18,7 +19,7 @@ import {
   screenPoseAt,
   type ZoomPose,
 } from '@shared/zoom';
-import { captionFontsDir } from '../captions/binary';
+import { captionFontsDir, backgroundsDir } from '../captions/binary';
 
 /**
  * Scene-by-scene MP4 export.
@@ -65,6 +66,14 @@ export interface ExportRequest {
   /** Absolute path chosen by the user via a save dialog. The IPC layer
    *  resolves this before calling exportProject — export never prompts. */
   outputPath: string;
+  /**
+   * The project's chosen wallpaper, the bare filename persisted in the
+   * manifest — or `null`/`undefined` for None. The exporter resolves it
+   * against `backgroundsDir()`; a name with no matching file on disk falls
+   * back to black and the export still succeeds. A missing wallpaper is a
+   * cosmetic loss, never a failed render.
+   */
+  background?: string | null;
   canvas: { width: number; height: number };
   scenes: {
     id: string;
@@ -136,7 +145,7 @@ interface PlannedZoomClip extends ExportZoomClip {
 }
 
 /** A scene whose zoom clips remember the range they were drawn over. */
-type PlannedScene = Omit<ExportRequest['scenes'][number], 'zoomClips'> & {
+export type PlannedScene = Omit<ExportRequest['scenes'][number], 'zoomClips'> & {
   zoomClips: PlannedZoomClip[];
 };
 
@@ -164,6 +173,13 @@ function transformedSource(
   t: ExportSourceTransform,
   durationSec: number,
   suffix: string,
+  /** Background the source composites onto. When omitted the helper
+   *  generates its own solid-black background, so a project with no
+   *  wallpaper produces the exact graph it did before this feature. When
+   *  present it is a `targetW`×`targetH` crop of the scene's ground
+   *  (wallpaper or black) the caller resolved — the source draws the same
+   *  way whether the ground behind it is a still image or black. */
+  bgLabel?: string,
 ): { chain: string; outLabel: string } {
   const fitFlag =
     t.fit === 'cover'
@@ -174,19 +190,24 @@ function transformedSource(
   const zH = Math.max(1, Math.round(targetH * zoom));
   const offX = t.offsetX.toFixed(4);
   const offY = t.offsetY.toFixed(4);
-  const bg = `bg_${suffix}`;
   const sc = `sc_${suffix}`;
   const fr = `fr_${suffix}`;
   // Overlay clips to the background bounds so anything panned off-frame
   // just disappears — same visual as the canvas compositor's target-rect
-  // clipping.
+  // clipping. The expression is identical whether the ground behind the
+  // screen is a wallpaper crop or solid black, so build it once.
+  const overlayOpts =
+    `x=(${targetW}-w)/2+(${offX})*${targetW}:` +
+    `y=(${targetH}-h)/2+(${offY})*${targetH}`;
+  const scaleChain = `[${inputLabel}]scale=${zW}:${zH}:${fitFlag}[${sc}]`;
+  if (bgLabel) {
+    const chain = `${scaleChain};[${bgLabel}][${sc}]overlay=${overlayOpts}[${fr}]`;
+    return { chain, outLabel: `[${fr}]` };
+  }
+  const bg = `bg_${suffix}`;
   const chain =
     `color=c=black:s=${targetW}x${targetH}:d=${durationSec.toFixed(3)}[${bg}];` +
-    `[${inputLabel}]scale=${zW}:${zH}:${fitFlag}[${sc}];` +
-    `[${bg}][${sc}]overlay=` +
-    `x=(${targetW}-w)/2+(${offX})*${targetW}:` +
-    `y=(${targetH}-h)/2+(${offY})*${targetH}` +
-    `[${fr}]`;
+    `${scaleChain};[${bg}][${sc}]overlay=${overlayOpts}[${fr}]`;
   return { chain, outLabel: `[${fr}]` };
 }
 
@@ -664,6 +685,14 @@ export function screenBlocksGraph(
   targetW: number,
   targetH: number,
   suffix: string,
+  /** Background each block composites onto, a `targetW`×`targetH` crop of
+   *  the scene's ground (wallpaper or black). When omitted each block
+   *  generates its own solid-black background, so a project with no
+   *  wallpaper produces the exact graph it did before this feature. A
+   *  shared ground label is used for every block of the scene so the
+   *  wallpaper shows through a letterboxed screen exactly where the
+   *  preview shows it. */
+  bgLabel?: string,
 ): { chain: string; outLabel: string } | null {
   // Blocks are cut on frame indices, not on seconds — see `frameAt`.
   // Anything that rounds onto a single frame has no frames of its own to
@@ -712,8 +741,20 @@ export function screenBlocksGraph(
     const durSec = (endFrame - startFrame + 1) / OUTPUT_FPS;
     const trimLabel = `trm${suffix}${i}`;
     const scaleLabel = `sc${suffix}${i}`;
-    const bgLabel = `bg${suffix}${i}`;
+    // A wallpaper ground is shared across blocks; otherwise each block
+    // generates its own black background so a project with no wallpaper
+    // is unchanged. The only difference between the block shapes is the
+    // background frame rate, so build the push in one place.
+    const blkBg = bgLabel ?? `bg${suffix}${i}`;
     const frLabel = `fr${suffix}${i}`;
+    const pushBlackBg = (rate: number) => {
+      if (bgLabel === undefined) {
+        blockChains.push(
+          `color=c=black:s=${targetW}x${targetH}:r=${rate}:` +
+            `d=${durSec.toFixed(3)}[${blkBg}]`,
+        );
+      }
+    };
 
     // Trim + PTS reset — one trim per block, not per sample.
     blockChains.push(
@@ -799,11 +840,9 @@ export function screenBlocksGraph(
       const cmdStr = cmdParts.join(';');
       // Plain background — no sendcmd here. Pinned to the block's own
       // rate, because `overlay` emits one frame per frame of its main
-      // input and that is this.
-      blockChains.push(
-        `color=c=black:s=${targetW}x${targetH}:r=${blockFps}:` +
-          `d=${durSec.toFixed(3)}[${bgLabel}]`,
-      );
+      // input and that is this. Skipped when a wallpaper ground was
+      // passed in, which already carries the block's duration.
+      pushBlackBg(blockFps);
       // sendcmd rides on the SCALED VIDEO stream, not the background.
       // Commands fire when frames pass through the filter carrying them,
       // so they have to ride the stream whose frames they describe — one
@@ -842,7 +881,7 @@ export function screenBlocksGraph(
       // first sendcmd tick are already correctly placed.
       const mixLabel = scales ? `mx${suffix}${i}` : frLabel;
       blockChains.push(
-        `[${bgLabel}][${scaleLabel}]overlay@${overlayName}=eval=frame:` +
+        `[${blkBg}][${scaleLabel}]overlay@${overlayName}=eval=frame:` +
           `x=${xFromOffset(first.offsetX)}:` +
           `y=${yFromOffset(first.offsetY)}:shortest=1[${mixLabel}]`,
       );
@@ -868,12 +907,9 @@ export function screenBlocksGraph(
       blockChains.push(
         `[${trimLabel}]scale=${zW}:${zH}:${fitFlag}[${scaleLabel}]`,
       );
+      pushBlackBg(OUTPUT_FPS);
       blockChains.push(
-        `color=c=black:s=${targetW}x${targetH}:r=${OUTPUT_FPS}:` +
-          `d=${durSec.toFixed(3)}[${bgLabel}]`,
-      );
-      blockChains.push(
-        `[${bgLabel}][${scaleLabel}]overlay=` +
+        `[${blkBg}][${scaleLabel}]overlay=` +
           `x=${xFromOffset(b.base.offsetX)}:` +
           `y=${yFromOffset(b.base.offsetY)}:shortest=1[${frLabel}]`,
       );
@@ -927,7 +963,7 @@ function run(args: string[], logTag: string, cwd?: string): Promise<void> {
  * Video input indices (set by the caller) and which sources are present
  * are passed in. Produces a single `[outv]` labeled stream at canvas WxH.
  */
-function sceneFilterGraph(
+export function sceneFilterGraph(
   scene: PlannedScene,
   canvasW: number,
   canvasH: number,
@@ -936,14 +972,69 @@ function sceneFilterGraph(
   camIdx: number | null,
   cursorTrack: ExportRequest['cursorTrack'] | undefined,
   screenOffsetMs: number,
+  /** Input index of the scene's wallpaper image, or null for None. When
+   *  null every ground is solid black and the graph is identical to what
+   *  it was before this feature — a project with no background exports
+   *  unchanged. The image is opened upstream as a looped still of the
+   *  scene's duration; here it is cover-cropped to the canvas exactly as
+   *  `backgroundCoverRect` does for the preview, so the two agree on
+   *  where the wallpaper sits. */
+  bgIdx: number | null,
   /** Label the composed video stream is published under. Captions, when
    *  present, consume it and republish as `[${out}]`. */
   out: string,
 ): string {
   const layout = scene.layout;
   const durSec = (scene.end - scene.start) / 1000;
-  const finalBg =
-    `color=c=black:s=${canvasW}x${canvasH}:d=${durSec.toFixed(3)},format=yuv420p[canvas_bg]`;
+
+  // The project's ground: the wallpaper cover-cropped to the canvas, or
+  // black. Built once per scene and cropped into regions as the layouts
+  // need them, so every layout gets the same continuous ground the
+  // preview paints — including `cam-only` and `mobile-only` where there
+  // is no screen at all. A missing wallpaper resolves to null upstream and
+  // lands here as black, so it is one code path, never a branch.
+  let groundChain = '';
+  let groundLabel = 'canvas_bg';
+  if (bgIdx === null) {
+    groundChain =
+      `color=c=black:s=${canvasW}x${canvasH}:d=${durSec.toFixed(3)},` +
+      `format=yuv420p[canvas_bg]`;
+  } else {
+    groundLabel = 'ground';
+    groundChain =
+      `[${bgIdx}:v]scale=${canvasW}:${canvasH}:` +
+      `force_original_aspect_ratio=increase,crop=${canvasW}:${canvasH},` +
+      `format=yuv420p,setsar=1[ground]`;
+  }
+  // A crop of the ground at a canvas rect. The full canvas is the ground
+  // itself; any smaller region is sliced once and reused by every block
+  // and source that draws there, so the wallpaper is one continuous image
+  // behind the whole frame. Returns undefined when there is no
+  // wallpaper, which tells the source helpers to generate their own black
+  // — keeping the no-background graph untouched.
+  const regionGround = (
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+  ): string | undefined => {
+    if (bgIdx === null) return undefined;
+    if (rx === 0 && ry === 0 && rw === canvasW && rh === canvasH) return groundLabel;
+    const lbl = `gnd_${rx}_${ry}_${rw}_${rh}`.replace(/[^a-zA-Z0-9_]/g, '_');
+    groundChain += `;[${groundLabel}]crop=${rw}:${rh}:${rx}:${ry}[${lbl}]`;
+    return lbl;
+  };
+  // The fallback (a null scene) publishes the ground as the whole frame.
+  // With no wallpaper `groundChain` is empty, so omit the leading `;` to
+  // keep the graph byte-identical to what a pre-feature project produced.
+  const finalGround = () =>
+    groundChain ? `${groundChain};[${groundLabel}]copy[${out}]` : `[${groundLabel}]copy[${out}]`;
+  // When there is no wallpaper the helpers generate their own black and
+  // the `ground` chain is only used by the fallback. Prefixing it onto
+  // the other branches would add a dead `[canvas_bg]` chain and change
+  // the graph a project with no background produces — so leave it out
+  // there, keeping a pre-feature project byte-identical in structure.
+  const prefix = () => (bgIdx === null ? '' : `${groundChain};`);
 
   // Does this scene need segmentation (zoom clips or follow-cursor)? If
   // not, we take the cheap single-transform path that v0.1 shipped with.
@@ -960,6 +1051,7 @@ function sceneFilterGraph(
     targetW: number,
     targetH: number,
     suffix: string,
+    bgLabel: string | undefined,
   ): { chain: string; outLabel: string } | null => {
     if (screenIdx === null) return null;
     if (!hasEffects) {
@@ -970,6 +1062,7 @@ function sceneFilterGraph(
         scene.screenTransform,
         durSec,
         suffix,
+        bgLabel,
       );
     }
     const blocks = planScreenBlocks(
@@ -981,7 +1074,7 @@ function sceneFilterGraph(
       targetH,
     );
     return (
-      screenBlocksGraph(blocks, screenIdx, targetW, targetH, suffix) ??
+      screenBlocksGraph(blocks, screenIdx, targetW, targetH, suffix, bgLabel) ??
       transformedSource(
         `${screenIdx}:v`,
         targetW,
@@ -989,14 +1082,15 @@ function sceneFilterGraph(
         scene.screenTransform,
         durSec,
         suffix,
+        bgLabel,
       )
     );
   };
 
   if (layout === 'screen-only' && screenIdx !== null) {
-    const stream = buildScreenStream(canvasW, canvasH, 'screen');
-    if (!stream) return `${finalBg};[canvas_bg]copy[${out}]`;
-    return `${stream.chain};${stream.outLabel}copy[${out}]`;
+    const stream = buildScreenStream(canvasW, canvasH, 'screen', regionGround(0, 0, canvasW, canvasH));
+    if (!stream) return finalGround();
+    return `${prefix()}${stream.chain};${stream.outLabel}copy[${out}]`;
   }
   if ((layout === 'cam-only' || layout === 'mobile-only') && camIdx !== null) {
     const { chain, outLabel } = transformedSource(
@@ -1006,20 +1100,31 @@ function sceneFilterGraph(
       scene.camTransform,
       durSec,
       'cam',
+      regionGround(0, 0, canvasW, canvasH),
     );
-    return `${chain};${outLabel}copy[${out}]`;
+    return `${prefix()}${chain};${outLabel}copy[${out}]`;
   }
   if (layout === 'split-horizontal' && screenIdx !== null && camIdx !== null) {
     const isPortrait = orientation === 'portrait' || orientation === 'square';
     const halfW = isPortrait ? canvasW : Math.floor(canvasW / 2);
     const halfH = isPortrait ? Math.floor(canvasH / 2) : canvasH;
-    const s = buildScreenStream(halfW, halfH, 'screen');
-    if (!s) return `${finalBg};[canvas_bg]copy[${out}]`;
-    const c = transformedSource(`${camIdx}:v`, halfW, halfH, scene.camTransform, durSec, 'cam');
+    const s = buildScreenStream(halfW, halfH, 'screen', regionGround(0, 0, halfW, halfH));
+    if (!s) return finalGround();
+    const cRx = isPortrait ? 0 : halfW;
+    const cRy = isPortrait ? halfH : 0;
+    const c = transformedSource(
+      `${camIdx}:v`,
+      halfW,
+      halfH,
+      scene.camTransform,
+      durSec,
+      'cam',
+      regionGround(cRx, cRy, halfW, halfH),
+    );
     const layoutFilter = isPortrait
       ? `${s.outLabel}${c.outLabel}vstack=inputs=2[${out}]`
       : `${s.outLabel}${c.outLabel}hstack=inputs=2[${out}]`;
-    return `${s.chain};${c.chain};${layoutFilter}`;
+    return `${prefix()}${s.chain};${c.chain};${layoutFilter}`;
   }
   if (layout === 'screen-with-bubble' && screenIdx !== null && camIdx !== null) {
     const bubble = Math.floor(Math.min(canvasW, canvasH) * 0.25);
@@ -1032,8 +1137,8 @@ function sceneFilterGraph(
       scene.bubbleCorner === 'bl' || scene.bubbleCorner === 'br'
         ? canvasH - bubble - margin
         : margin;
-    const s = buildScreenStream(canvasW, canvasH, 'screen');
-    if (!s) return `${finalBg};[canvas_bg]copy[${out}]`;
+    const s = buildScreenStream(canvasW, canvasH, 'screen', regionGround(0, 0, canvasW, canvasH));
+    if (!s) return finalGround();
     const c = transformedSource(
       `${camIdx}:v`,
       bubble,
@@ -1041,6 +1146,7 @@ function sceneFilterGraph(
       scene.camTransform,
       durSec,
       'cam',
+      regionGround(x, y, bubble, bubble),
     );
     // Circular bubble. Build a separate grayscale mask (white inside the
     // inscribed circle, black outside) via geq on a solid color source,
@@ -1074,12 +1180,12 @@ function sceneFilterGraph(
       `[ring_src][ring_mask]alphamerge[ring];` +
       `[cam_circle][ring]overlay=0:0:format=auto[bubble_final]`;
     return (
-      `${s.chain};${c.chain};${maskChain};${ringChain};` +
+      `${prefix()}${s.chain};${c.chain};${maskChain};${ringChain};` +
       `${s.outLabel}[bubble_final]overlay=${x}:${y}:format=auto[${out}]`
     );
   }
-  // Fallback — solid black.
-  return `${finalBg};[canvas_bg]copy[${out}]`;
+  // Fallback — solid black (or the wallpaper, if one was resolved).
+  return finalGround();
 }
 
 async function renderScene(
@@ -1144,6 +1250,24 @@ async function renderScene(
     audioFilter = `[${nextIdx}:a]aresample=44100,aformat=channel_layouts=stereo[outa]`;
   }
 
+  // The wallpaper, if the project has one that actually exists on disk.
+  // A missing file (or None) is a cosmetic loss, never a failed render:
+  // we leave `bgIdx` null and the graph is identical to a project with no
+  // background at all. The image is decoded once per scene — a single
+  // still ffmpeg reads one time — so the cost does not grow with the
+  // scene's length.
+  let bgIdx: number | null = null;
+  const bgFile = req.background ?? null;
+  if (bgFile) {
+    const bgPath = path.join(backgroundsDir(), bgFile);
+    if (fsSync.existsSync(bgPath)) {
+      // Loop the still and limit it to the scene's duration so the
+      // rendered output is finite.
+      args.push('-loop', '1', '-t', String(durS), '-i', bgPath);
+      bgIdx = nextIdx++;
+    }
+  }
+
   // Captions are one extra node on the end of this scene's existing graph
   // — not a second pass over the finished video. The concat step below is
   // a stream copy, so burning after it would force a full re-encode of the
@@ -1164,6 +1288,7 @@ async function renderScene(
     camIdx,
     req.cursorTrack,
     screenTrack?.offsetMs ?? 0,
+    bgIdx,
     subtitleFile ? 'vcomp' : 'outv',
   );
   const captionFilter = subtitleFile

@@ -38,6 +38,22 @@ export function captionFontsDir(): string {
     : path.join(app.getAppPath(), 'assets', 'fonts');
 }
 
+/**
+ * Directory holding the bundled wallpapers. The renderer imports these
+ * through Vite, but the exporter needs a real filesystem path to hand
+ * ffmpeg — so the directory ships via `extraResources` (alongside the
+ * caption font) and both halves resolve to the identical bytes here.
+ *
+ * Mirrors `captionFontsDir`: the packaged resources path when packaged,
+ * the app path in dev. The manifest carries only the bare filename, which
+ * this directory turns into a path the exporter can open.
+ */
+export function backgroundsDir(): string {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'backgrounds')
+    : path.join(app.getAppPath(), 'assets', 'backgrounds');
+}
+
 /** Absolute path to the transcriber, or null when this build shipped without one. */
 export function whisperBinaryPath(): string | null {
   const full = path.join(whisperDir(), BINARY_NAME);

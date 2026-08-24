@@ -4,11 +4,13 @@ import {
   BLUR_INPUT_FPS,
   frameAt,
   planScreenBlocks,
+  sceneFilterGraph,
   screenBlocksGraph,
   splitSceneByTrims,
   type ExportRequest,
   type ExportSourceTransform,
   type ExportZoomClip,
+  type PlannedScene,
   type ScreenBlock,
 } from './export';
 
@@ -731,5 +733,122 @@ describe('motion blur in the export', () => {
       // itself sits half a step in front of it.
       expect(times[i]).toBeCloseTo(i * step - step / 2, 3);
     }
+  });
+});
+
+/** A `PlannedScene` with no unresolved fields, for `sceneFilterGraph`. */
+function planned(
+  overrides: Partial<ExportRequest['scenes'][number]> = {},
+): PlannedScene {
+  const s = scene(overrides);
+  return {
+    ...s,
+    zoomClips: s.zoomClips.map((c) => ({
+      ...c,
+      authoredStart: c.start,
+      authoredEnd: c.end,
+    })),
+  } as unknown as PlannedScene;
+}
+
+describe('sceneFilterGraph ground', () => {
+  it('cover-crops a wallpaper to the canvas when a background is set', () => {
+    const g = sceneFilterGraph(
+      planned({ layout: 'screen-only' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      // screen input 0, wallpaper input 3.
+      0,
+      null,
+      undefined,
+      0,
+      3,
+      'outv',
+    );
+    // The ground opens on the image input, scaled to cover and cropped to
+    // the canvas — the exact crop `backgroundCoverRect` gives the preview.
+    expect(g).toContain(
+      '[3:v]scale=1080:1920:force_original_aspect_ratio=increase,' +
+        'crop=1080:1920,format=yuv420p,setsar=1[ground]',
+    );
+    // The screen composites onto that ground, not onto black.
+    expect(g).toContain('[ground][scscreen0]overlay');
+    expect(g).not.toContain('color=c=black');
+  });
+
+  it('renders on black and is unchanged when no background resolves', () => {
+    const g = sceneFilterGraph(
+      planned({ layout: 'screen-only' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      null,
+      undefined,
+      0,
+      null,
+      'outv',
+    );
+    // Identical to the graph shipped before this feature.
+    expect(g).toContain('color=c=black:s=1080x1920');
+    expect(g).not.toContain('[ground]');
+  });
+
+  it('paints every layout with the ground, including cam-only', () => {
+    const g = sceneFilterGraph(
+      planned({ layout: 'cam-only' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      null,
+      // cam input 0, wallpaper input 2.
+      0,
+      undefined,
+      0,
+      2,
+      'outv',
+    );
+    expect(g).toContain(
+      '[2:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920',
+    );
+    expect(g).toContain('[ground][sc_cam]overlay');
+  });
+
+  it('slices the ground per region in a split layout', () => {
+    const g = sceneFilterGraph(
+      planned({ layout: 'split-horizontal' }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      1,
+      undefined,
+      0,
+      2,
+      'outv',
+    );
+    // Portrait split: screen on the top half, cam on the bottom half —
+    // the ground is cropped to each so the wallpaper stays continuous.
+    expect(g).toContain('[ground]crop=1080:960:0:0[gnd_0_0_1080_960]');
+    expect(g).toContain('[ground]crop=1080:960:0:960[gnd_0_960_1080_960]');
+  });
+
+  it('composites zoom blocks onto the ground too', () => {
+    const g = sceneFilterGraph(
+      planned({ zoomClips: [CLIP] }),
+      CANVAS.width,
+      CANVAS.height,
+      'portrait',
+      0,
+      null,
+      undefined,
+      0,
+      3,
+      'outv',
+    );
+    // Segmented screens still draw over the wallpaper, not black.
+    expect(g).toContain('[ground][scscreen');
+    expect(g).not.toContain('color=c=black');
   });
 });

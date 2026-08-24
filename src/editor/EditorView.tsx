@@ -662,6 +662,7 @@ function buildExportRequest(p: EditorProject, sceneCues: SceneCues[]) {
   return {
     projectId: p.id,
     projectName: p.name,
+    background: p.background,
     canvas: { width: p.canvas.width, height: p.canvas.height },
     orientation: p.canvas.orientation,
     scenes: p.scenes.map((s) => ({
