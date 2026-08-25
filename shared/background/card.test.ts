@@ -136,7 +136,7 @@ describe('cardMetrics', () => {
   it('resolves the documented pixels on a 1080-wide canvas', () => {
     const m = cardMetrics(PORTRAIT);
     expect(Math.round(m.paddingPx)).toBe(65);
-    expect(Math.round(m.radiusPx)).toBe(17);
+    expect(Math.round(m.radiusPx)).toBe(32);
     expect(Math.round(m.shadowOffsetYPx)).toBe(11);
     expect(Math.round(m.shadowBlurPx)).toBe(43);
     expect(CARD_STYLE.shadowOpacity).toBe(0.3);

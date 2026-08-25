@@ -895,9 +895,11 @@ describe('sceneFilterGraph draws the card', () => {
     // the exact technique the bubble uses, with the box distance field in
     // place of the circle's plain `hypot`.
     expect(g).toContain('alphamerge');
+    // The radius is the card style's `cornerRadiusRatio` (32/1080) of the
+    // canvas min dimension (1080) → 32px.
     expect(g).toContain(
-      "geq=lum='if(lte(hypot(max(0,abs(X-W/2)-(W/2-17.2800))," +
-        "max(0,abs(Y-H/2)-(H/2-17.2800))),17.2800),255,0)'",
+      "geq=lum='if(lte(hypot(max(0,abs(X-W/2)-(W/2-32.0000))," +
+        "max(0,abs(Y-H/2)-(H/2-32.0000))),32.0000),255,0)'",
     );
   });
 
