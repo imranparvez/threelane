@@ -121,13 +121,13 @@ export default function App() {
         )}
       >
         <img src="./favicon.svg" alt="Threelane" className="size-8 rounded-lg" />
-        <div>
+        <div className="min-w-0">
           <h1 className="text-lg font-semibold tracking-tight">Threelane</h1>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground truncate">
             Local recorder & reels editor
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setOnboardingOpen(true)}

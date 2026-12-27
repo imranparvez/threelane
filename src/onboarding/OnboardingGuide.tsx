@@ -53,7 +53,10 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
       }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      if (e.shiftKey && active === first) {
+      // The panel itself counts as the start of the cycle: it holds focus on
+      // open and after a step change, so Shift+Tab from it must wrap to the
+      // last button rather than fall through to the page behind the backdrop.
+      if (e.shiftKey && (active === first || active === panel)) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && active === last) {
@@ -141,13 +144,13 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
           ))}
         </div>
 
-        <div className="flex items-center gap-2 px-6 py-4 border-t border-border/60">
+        <div className="flex flex-wrap items-center gap-2 px-6 py-4 border-t border-border/60">
           {!isFirst && (
             <button
               key="back"
               type="button"
               onClick={() => setStep((s) => Math.max(0, s - 1))}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground whitespace-nowrap"
             >
               <ArrowLeft className="size-4" />
               Back
@@ -161,7 +164,7 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
                   key="stay"
                   type="button"
                   onClick={onClose}
-                  className="px-3 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground"
+                  className="px-3 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground whitespace-nowrap"
                 >
                   Stay on home
                 </button>
@@ -169,7 +172,7 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
                   key="studio"
                   type="button"
                   onClick={onOpenStudio}
-                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90 transition"
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90 transition whitespace-nowrap"
                 >
                   Open the Studio
                   <ArrowRight className="size-4" />
@@ -180,7 +183,7 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
                 key="next"
                 type="button"
                 onClick={() => setStep((s) => Math.min(steps.length - 1, s + 1))}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90 transition"
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90 transition whitespace-nowrap"
               >
                 Next
                 <ArrowRight className="size-4" />
