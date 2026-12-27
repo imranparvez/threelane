@@ -7,6 +7,18 @@ section and uses it verbatim as the GitHub Release body.
 
 ## [Unreleased]
 
+### Onboarding
+
+- **First-launch guide.** A short, skippable welcome guide appears over the
+  home screen for new users — one who hasn't finished or skipped it before and
+  has no saved projects — walking through three steps: Record (any mix of
+  screen, camera and mic), Add a phone (optional, via the Studio QR code), and
+  Edit & export. It's reopenable any time from a help control in the header,
+  dismissable with Escape or a skip control, and remembers being finished or
+  skipped across restarts. Copy is platform-aware: the macOS Screen Recording
+  permission advice shows only on macOS, and the browser build notes that phone
+  pairing, captions and MP4 export need the desktop app.
+
 ### Editor
 
 - **Closed captions.** A project-wide **Captions** toggle in the right-hand

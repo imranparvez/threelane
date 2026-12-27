@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Clock, FolderOpen, Trash2, Video } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Clock, FolderOpen, HelpCircle, Trash2, Video } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { platform } from '@/platform';
 import { RecorderView } from '@/recorder/RecorderView';
 import { EditorView } from '@/editor/EditorView';
 import { OpenProjectDialog } from '@/editor/OpenProjectDialog';
+import { OnboardingGuide } from '@/onboarding/OnboardingGuide';
+import {
+  detectMacOS,
+  readDismissed,
+  shouldAutoShow,
+  writeDismissed,
+} from '@/onboarding/state';
 
 type View =
   | { kind: 'home' }
@@ -23,6 +30,13 @@ export default function App() {
   const [openPickerVisible, setOpenPickerVisible] = useState(false);
   const [projects, setProjects] = useState<ProjectListing[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsOk, setProjectsOk] = useState(false);
+
+  // Onboarding guide. The stored dismissed flag is read once, up front; a
+  // read failure leaves `ok: false` so the guide never auto-shows on error.
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [dismissedRead] = useState(() => readDismissed());
+  const autoShowCheckedRef = useRef(false);
 
   const refreshProjects = useCallback(() => {
     platform
@@ -30,8 +44,12 @@ export default function App() {
       .then((ps) => {
         setProjects(ps);
         setProjectsLoaded(true);
+        setProjectsOk(true);
       })
-      .catch(() => setProjectsLoaded(true));
+      .catch(() => {
+        setProjectsLoaded(true);
+        setProjectsOk(false);
+      });
   }, []);
 
   // Refresh whenever we land back on the home view — covers fresh recordings,
@@ -40,6 +58,37 @@ export default function App() {
     if (view.kind !== 'home') return;
     refreshProjects();
   }, [view.kind, refreshProjects]);
+
+  // Auto-show the guide once, only for a brand-new user: both the stored-flag
+  // read and the project list must have resolved without error, so we never
+  // flash the guide before projects load or after a failed read.
+  useEffect(() => {
+    if (view.kind !== 'home') return;
+    if (autoShowCheckedRef.current) return;
+    if (!projectsLoaded) return;
+    autoShowCheckedRef.current = true;
+    if (!dismissedRead.ok || !projectsOk) return;
+    if (
+      shouldAutoShow({
+        dismissed: dismissedRead.dismissed,
+        hasProjects: projects.length > 0,
+      })
+    ) {
+      setOnboardingOpen(true);
+    }
+  }, [view.kind, projectsLoaded, projectsOk, projects.length, dismissedRead]);
+
+  // Finishing or skipping the guide remembers it on this machine; reopening
+  // from the home-screen control ignores that flag.
+  const dismissGuide = useCallback(() => {
+    writeDismissed();
+    setOnboardingOpen(false);
+  }, []);
+  const openStudioFromGuide = useCallback(() => {
+    writeDismissed();
+    setOnboardingOpen(false);
+    setView({ kind: 'recorder' });
+  }, []);
 
   if (view.kind === 'recorder') {
     return (
@@ -78,7 +127,16 @@ export default function App() {
             Local recorder & reels editor
           </p>
         </div>
-        <div className="ml-auto text-xs text-muted-foreground font-mono">
+        <button
+          type="button"
+          onClick={() => setOnboardingOpen(true)}
+          aria-label="Open onboarding guide"
+          title="How Threelane works"
+          className="ml-auto text-muted-foreground hover:text-foreground"
+        >
+          <HelpCircle className="size-4" />
+        </button>
+        <div className="text-xs text-muted-foreground font-mono">
           v0.1.0 · {platform.kind === 'electron' ? 'desktop' : 'browser'}
         </div>
       </header>
@@ -140,6 +198,15 @@ export default function App() {
             setOpenPickerVisible(false);
             setView({ kind: 'editor', projectId });
           }}
+        />
+      )}
+
+      {onboardingOpen && (
+        <OnboardingGuide
+          isMac={detectMacOS()}
+          isWeb={platform.kind === 'web'}
+          onClose={dismissGuide}
+          onOpenStudio={openStudioFromGuide}
         />
       )}
     </main>
