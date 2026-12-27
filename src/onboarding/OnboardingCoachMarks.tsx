@@ -105,10 +105,24 @@ export function OnboardingCoachMarks({
     return () => window.removeEventListener('keydown', onKey);
   }, [onSkip]);
 
-  // Move focus to the callout as each cue appears so it's keyboard-reachable.
+  // Return focus to whatever opened the guide (the header help button, or the
+  // document body for an auto-show) when the cues close.
   useEffect(() => {
-    calloutRef.current?.focus();
-  }, [step]);
+    const opener = document.activeElement as HTMLElement | null;
+    return () => opener?.focus?.();
+  }, []);
+
+  // Move focus into the callout once it's positioned and visible — including
+  // the first cue — so keyboard and screen-reader users land inside it rather
+  // than having to Tab past the whole home screen. Guarded so re-measuring on
+  // resize/scroll doesn't keep stealing focus mid-cue.
+  const focusedStepRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (pos && focusedStepRef.current !== step) {
+      focusedStepRef.current = step;
+      calloutRef.current?.focus();
+    }
+  }, [pos, step]);
 
   return (
     <>
@@ -130,7 +144,7 @@ export function OnboardingCoachMarks({
         role="dialog"
         aria-labelledby="onboarding-title"
         tabIndex={-1}
-        className="fixed z-50 w-80 max-w-[calc(100vw-1rem)] rounded-xl bg-card border border-border shadow-xl outline-none"
+        className="fixed z-50 w-80 max-w-[calc(100vw-1rem)] max-h-[calc(100vh-1rem)] overflow-y-auto rounded-xl bg-card border border-border shadow-xl outline-none"
         style={{
           top: pos?.top ?? 0,
           left: pos?.left ?? 0,
@@ -267,8 +281,8 @@ function buildSteps({
       icon: <Smartphone className="size-4" />,
       title: 'Add a phone (optional)',
       body:
-        'Inside the Studio, scan the QR code to use a phone on the same WiFi ' +
-        'as an extra camera.',
+        'Phones join in here too. Once you start a recording, the Studio shows ' +
+        'a QR code to pair a phone on the same WiFi as an extra camera.',
       notes: phoneNotes,
     },
     {

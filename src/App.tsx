@@ -62,6 +62,14 @@ export default function App() {
     refreshProjects();
   }, [view.kind, refreshProjects]);
 
+  // Close the cues whenever the view leaves home — the cards stay clickable, so
+  // a user can navigate into the Studio or editor mid-guide. We don't mark the
+  // guide dismissed, but the one-shot auto-show has already fired, so it won't
+  // pop back up on return; the header control still reopens it on demand.
+  useEffect(() => {
+    if (view.kind !== 'home') setOnboardingOpen(false);
+  }, [view.kind]);
+
   // Auto-show the guide once, only for a brand-new user: both the stored-flag
   // read and the project list must have resolved without error, so we never
   // flash the guide before projects load or after a failed read.
@@ -208,7 +216,7 @@ export default function App() {
         />
       )}
 
-      {onboardingOpen && (
+      {onboardingOpen && !openPickerVisible && (
         <OnboardingCoachMarks
           isMac={detectMacOS()}
           isWeb={platform.kind === 'web'}

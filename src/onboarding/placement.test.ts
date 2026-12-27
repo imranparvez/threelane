@@ -26,6 +26,27 @@ describe('placeCallout', () => {
     expect(p.top).toBe(700 - 12 - 160);
   });
 
+  it('never pushes the top above the margin when it fits neither below nor above', () => {
+    // A tall card in a short window: no room below, and flipping above would
+    // put the callout at a negative top. It must clamp to the margin instead.
+    const p = placeCallout(
+      { top: 10, left: 200, width: 240, height: 600 },
+      callout,
+      { width: 1000, height: 640 },
+    );
+    expect(p.side).toBe('top');
+    expect(p.top).toBe(8);
+  });
+
+  it('pins to the top margin when the callout is taller than the viewport', () => {
+    const p = placeCallout(
+      { top: 100, left: 200, width: 240, height: 100 },
+      { width: 320, height: 300 },
+      { width: 1000, height: 200 },
+    );
+    expect(p.top).toBe(8);
+  });
+
   it('clamps the left edge inside the viewport', () => {
     const nearRight = placeCallout(
       { top: 100, left: 950, width: 40, height: 40 },
