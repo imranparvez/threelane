@@ -38,7 +38,11 @@ export function shouldAutoShow({
  * stays testable; the macOS-only screen-permission copy gates on this.
  */
 export function isMacOS(userAgent: string, platformStr = ''): boolean {
-  return /(macintosh|mac os x|macintel)/i.test(`${userAgent} ${platformStr}`);
+  const haystack = `${userAgent} ${platformStr}`;
+  // iPhone/iPad/iPod UAs carry "like Mac OS X" but are not macOS; exclude
+  // them before the macOS test so iOS browsers skip the Screen Recording copy.
+  if (/iphone|ipad|ipod/i.test(haystack)) return false;
+  return /(macintosh|mac os x|macintel)/i.test(haystack);
 }
 
 /** Result of reading the stored flag, distinguishing a read failure. */

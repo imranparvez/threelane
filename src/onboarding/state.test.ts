@@ -32,6 +32,21 @@ describe('isMacOS', () => {
     ).toBe(false);
   });
 
+  it('is false for iOS user-agents that carry "like Mac OS X"', () => {
+    expect(
+      isMacOS(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+        'iPhone',
+      ),
+    ).toBe(false);
+    expect(
+      isMacOS(
+        'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+        'iPad',
+      ),
+    ).toBe(false);
+  });
+
   it('is false when nothing is known', () => {
     expect(isMacOS('')).toBe(false);
   });

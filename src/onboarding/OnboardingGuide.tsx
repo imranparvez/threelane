@@ -30,11 +30,36 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
   const [step, setStep] = useState(0);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // Escape dismisses, and body scroll is locked while the guide is open —
-  // mirrors ScreenPickerDialog so the modals behave the same way.
+  // Escape dismisses and body scroll is locked while open (like
+  // ScreenPickerDialog). Tab is also trapped inside the panel so keyboard
+  // focus can't wander onto the home controls hidden behind the backdrop.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusables = Array.from(
+        panel.querySelectorAll<HTMLElement>('button:not([disabled])'),
+      );
+      const active = document.activeElement as HTMLElement | null;
+      if (focusables.length === 0 || !panel.contains(active)) {
+        e.preventDefault();
+        (focusables[0] ?? panel).focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
     const prevOverflow = document.body.style.overflow;
@@ -45,10 +70,23 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
     };
   }, [onClose]);
 
-  // Move focus into the guide when it opens so keyboard users land inside it.
+  // Move focus into the guide when it opens, and return it to whatever opened
+  // the guide (the home-screen help button, say) when it closes.
   useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
     panelRef.current?.focus();
+    return () => opener?.focus?.();
   }, []);
+
+  // When changing steps unmounts the button that had focus (Back vanishing on
+  // step 1, Next becoming the last-step actions), pull focus back to the panel
+  // rather than letting it drop onto the hidden page behind the backdrop.
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) {
+      panel.focus();
+    }
+  }, [step]);
 
   const steps = buildSteps({ isMac, isWeb });
   const current = steps[step];
@@ -106,6 +144,7 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
         <div className="flex items-center gap-2 px-6 py-4 border-t border-border/60">
           {!isFirst && (
             <button
+              key="back"
               type="button"
               onClick={() => setStep((s) => Math.max(0, s - 1))}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground"
@@ -119,6 +158,7 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
             {isLast ? (
               <>
                 <button
+                  key="stay"
                   type="button"
                   onClick={onClose}
                   className="px-3 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground"
@@ -126,6 +166,7 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
                   Stay on home
                 </button>
                 <button
+                  key="studio"
                   type="button"
                   onClick={onOpenStudio}
                   className="flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90 transition"
@@ -136,6 +177,7 @@ export function OnboardingGuide({ isMac, isWeb, onClose, onOpenStudio }: Props) 
               </>
             ) : (
               <button
+                key="next"
                 type="button"
                 onClick={() => setStep((s) => Math.min(steps.length - 1, s + 1))}
                 className="flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90 transition"

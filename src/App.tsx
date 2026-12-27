@@ -127,17 +127,19 @@ export default function App() {
             Local recorder & reels editor
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setOnboardingOpen(true)}
-          aria-label="Open onboarding guide"
-          title="How Threelane works"
-          className="ml-auto text-muted-foreground hover:text-foreground"
-        >
-          <HelpCircle className="size-4" />
-        </button>
-        <div className="text-xs text-muted-foreground font-mono">
-          v0.1.0 · {platform.kind === 'electron' ? 'desktop' : 'browser'}
+        <div className="ml-auto flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setOnboardingOpen(true)}
+            aria-label="Open onboarding guide"
+            title="How Threelane works"
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <HelpCircle className="size-4" />
+          </button>
+          <div className="text-xs text-muted-foreground font-mono whitespace-nowrap">
+            v0.1.0 · {platform.kind === 'electron' ? 'desktop' : 'browser'}
+          </div>
         </div>
       </header>
 
