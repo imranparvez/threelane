@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, FolderOpen, HelpCircle, Trash2, Video } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { platform } from '@/platform';
 import { RecorderView } from '@/recorder/RecorderView';
 import { EditorView } from '@/editor/EditorView';
 import { OpenProjectDialog } from '@/editor/OpenProjectDialog';
-import { OnboardingGuide } from '@/onboarding/OnboardingGuide';
+import { OnboardingCoachMarks } from '@/onboarding/OnboardingCoachMarks';
 import {
   detectMacOS,
   readDismissed,
@@ -37,6 +37,9 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [dismissedRead] = useState(() => readDismissed());
   const autoShowCheckedRef = useRef(false);
+  // The real home controls the coach-marks anchor their cues to.
+  const recordCardRef = useRef<HTMLButtonElement>(null);
+  const openCardRef = useRef<HTMLButtonElement>(null);
 
   const refreshProjects = useCallback(() => {
     platform
@@ -123,7 +126,7 @@ export default function App() {
         <img src="./favicon.svg" alt="Threelane" className="size-8 rounded-lg" />
         <div className="min-w-0">
           <h1 className="text-lg font-semibold tracking-tight">Threelane</h1>
-          <p className="text-xs text-muted-foreground truncate">
+          <p className="text-xs text-muted-foreground">
             Local recorder & reels editor
           </p>
         </div>
@@ -156,12 +159,14 @@ export default function App() {
 
           <div className="grid grid-cols-2 gap-4">
             <HomeCard
+              ref={recordCardRef}
               icon={<Video className="size-6" />}
               title="New recording"
               description="Pick inputs, connect a phone, hit record."
               onClick={() => setView({ kind: 'recorder' })}
             />
             <HomeCard
+              ref={openCardRef}
               icon={<FolderOpen className="size-6" />}
               title="Open project"
               description={
@@ -204,10 +209,12 @@ export default function App() {
       )}
 
       {onboardingOpen && (
-        <OnboardingGuide
+        <OnboardingCoachMarks
           isMac={detectMacOS()}
           isWeb={platform.kind === 'web'}
-          onClose={dismissGuide}
+          recordAnchorRef={recordCardRef}
+          openAnchorRef={openCardRef}
+          onSkip={dismissGuide}
           onOpenStudio={openStudioFromGuide}
         />
       )}
@@ -215,23 +222,23 @@ export default function App() {
   );
 }
 
-function HomeCard({
-  icon,
-  title,
-  description,
-  disabled,
-  disabledHint,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-  disabled?: boolean;
-  disabledHint?: string;
-  onClick?: () => void;
-}) {
+const HomeCard = forwardRef<
+  HTMLButtonElement,
+  {
+    icon: React.ReactNode;
+    title: string;
+    description: string;
+    disabled?: boolean;
+    disabledHint?: string;
+    onClick?: () => void;
+  }
+>(function HomeCard(
+  { icon, title, description, disabled, disabledHint, onClick },
+  ref,
+) {
   return (
     <button
+      ref={ref}
       type="button"
       disabled={disabled}
       onClick={onClick}
@@ -253,7 +260,7 @@ function HomeCard({
       )}
     </button>
   );
-}
+});
 
 const RECENT_LIMIT = 3;
 
