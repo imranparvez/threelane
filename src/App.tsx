@@ -144,7 +144,7 @@ export default function App() {
             onClick={() => setOnboardingOpen(true)}
             aria-label="Open onboarding guide"
             title="How Threelane works"
-            className="text-muted-foreground hover:text-foreground"
+            className="no-drag inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors"
           >
             <HelpCircle className="size-4" />
           </button>

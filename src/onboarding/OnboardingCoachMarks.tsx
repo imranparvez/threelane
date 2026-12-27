@@ -144,7 +144,7 @@ export function OnboardingCoachMarks({
         role="dialog"
         aria-labelledby="onboarding-title"
         tabIndex={-1}
-        className="fixed z-50 w-80 max-w-[calc(100vw-1rem)] max-h-[calc(100vh-1rem)] overflow-y-auto rounded-xl bg-card border border-border shadow-xl outline-none"
+        className="fixed z-50 w-80 max-w-[calc(100vw-1rem)] max-h-[calc(100vh-1rem)] overflow-y-auto rounded-xl bg-card border border-border shadow-xl outline-none [-webkit-app-region:no-drag]"
         style={{
           top: pos?.top ?? 0,
           left: pos?.left ?? 0,
@@ -162,7 +162,7 @@ export function OnboardingCoachMarks({
             type="button"
             onClick={onSkip}
             aria-label="Skip onboarding"
-            className="ml-auto text-muted-foreground hover:text-foreground"
+            className="ml-auto inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors [-webkit-app-region:no-drag]"
           >
             <X className="size-4" />
           </button>
@@ -281,8 +281,8 @@ function buildSteps({
       icon: <Smartphone className="size-4" />,
       title: 'Add a phone (optional)',
       body:
-        'Phones join in here too. Once you start a recording, the Studio shows ' +
-        'a QR code to pair a phone on the same WiFi as an extra camera.',
+        'In the Studio, press Add phone to show a QR code. Scan it with a ' +
+        'phone on the same WiFi to use it as an extra camera.',
       notes: phoneNotes,
     },
     {
