@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Clock, FolderOpen, Trash2, Video } from 'lucide-react';
+import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
+import { Clock, FolderOpen, HelpCircle, Trash2, Video } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { platform } from '@/platform';
 import { RecorderView } from '@/recorder/RecorderView';
 import { EditorView } from '@/editor/EditorView';
 import { OpenProjectDialog } from '@/editor/OpenProjectDialog';
+import { OnboardingCoachMarks } from '@/onboarding/OnboardingCoachMarks';
+import {
+  detectMacOS,
+  readDismissed,
+  shouldAutoShow,
+  writeDismissed,
+} from '@/onboarding/state';
 
 type View =
   | { kind: 'home' }
@@ -23,6 +30,16 @@ export default function App() {
   const [openPickerVisible, setOpenPickerVisible] = useState(false);
   const [projects, setProjects] = useState<ProjectListing[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsOk, setProjectsOk] = useState(false);
+
+  // Onboarding guide. The stored dismissed flag is read once, up front; a
+  // read failure leaves `ok: false` so the guide never auto-shows on error.
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [dismissedRead] = useState(() => readDismissed());
+  const autoShowCheckedRef = useRef(false);
+  // The real home controls the coach-marks anchor their cues to.
+  const recordCardRef = useRef<HTMLButtonElement>(null);
+  const openCardRef = useRef<HTMLButtonElement>(null);
 
   const refreshProjects = useCallback(() => {
     platform
@@ -30,8 +47,12 @@ export default function App() {
       .then((ps) => {
         setProjects(ps);
         setProjectsLoaded(true);
+        setProjectsOk(true);
       })
-      .catch(() => setProjectsLoaded(true));
+      .catch(() => {
+        setProjectsLoaded(true);
+        setProjectsOk(false);
+      });
   }, []);
 
   // Refresh whenever we land back on the home view — covers fresh recordings,
@@ -40,6 +61,45 @@ export default function App() {
     if (view.kind !== 'home') return;
     refreshProjects();
   }, [view.kind, refreshProjects]);
+
+  // Close the cues whenever the view leaves home — the cards stay clickable, so
+  // a user can navigate into the Studio or editor mid-guide. We don't mark the
+  // guide dismissed, but the one-shot auto-show has already fired, so it won't
+  // pop back up on return; the header control still reopens it on demand.
+  useEffect(() => {
+    if (view.kind !== 'home') setOnboardingOpen(false);
+  }, [view.kind]);
+
+  // Auto-show the guide once, only for a brand-new user: both the stored-flag
+  // read and the project list must have resolved without error, so we never
+  // flash the guide before projects load or after a failed read.
+  useEffect(() => {
+    if (view.kind !== 'home') return;
+    if (autoShowCheckedRef.current) return;
+    if (!projectsLoaded) return;
+    autoShowCheckedRef.current = true;
+    if (!dismissedRead.ok || !projectsOk) return;
+    if (
+      shouldAutoShow({
+        dismissed: dismissedRead.dismissed,
+        hasProjects: projects.length > 0,
+      })
+    ) {
+      setOnboardingOpen(true);
+    }
+  }, [view.kind, projectsLoaded, projectsOk, projects.length, dismissedRead]);
+
+  // Finishing or skipping the guide remembers it on this machine; reopening
+  // from the home-screen control ignores that flag.
+  const dismissGuide = useCallback(() => {
+    writeDismissed();
+    setOnboardingOpen(false);
+  }, []);
+  const openStudioFromGuide = useCallback(() => {
+    writeDismissed();
+    setOnboardingOpen(false);
+    setView({ kind: 'recorder' });
+  }, []);
 
   if (view.kind === 'recorder') {
     return (
@@ -72,14 +132,25 @@ export default function App() {
         )}
       >
         <img src="./favicon.svg" alt="Threelane" className="size-8 rounded-lg" />
-        <div>
+        <div className="min-w-0">
           <h1 className="text-lg font-semibold tracking-tight">Threelane</h1>
           <p className="text-xs text-muted-foreground">
             Local recorder & reels editor
           </p>
         </div>
-        <div className="ml-auto text-xs text-muted-foreground font-mono">
-          v0.1.0 · {platform.kind === 'electron' ? 'desktop' : 'browser'}
+        <div className="ml-auto flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setOnboardingOpen(true)}
+            aria-label="Open onboarding guide"
+            title="How Threelane works"
+            className="no-drag inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors"
+          >
+            <HelpCircle className="size-4" />
+          </button>
+          <div className="text-xs text-muted-foreground font-mono whitespace-nowrap">
+            v0.1.0 · {platform.kind === 'electron' ? 'desktop' : 'browser'}
+          </div>
         </div>
       </header>
 
@@ -96,12 +167,14 @@ export default function App() {
 
           <div className="grid grid-cols-2 gap-4">
             <HomeCard
+              ref={recordCardRef}
               icon={<Video className="size-6" />}
               title="New recording"
               description="Pick inputs, connect a phone, hit record."
               onClick={() => setView({ kind: 'recorder' })}
             />
             <HomeCard
+              ref={openCardRef}
               icon={<FolderOpen className="size-6" />}
               title="Open project"
               description={
@@ -142,27 +215,38 @@ export default function App() {
           }}
         />
       )}
+
+      {onboardingOpen && !openPickerVisible && (
+        <OnboardingCoachMarks
+          isMac={detectMacOS()}
+          isWeb={platform.kind === 'web'}
+          recordAnchorRef={recordCardRef}
+          openAnchorRef={openCardRef}
+          onSkip={dismissGuide}
+          onOpenStudio={openStudioFromGuide}
+        />
+      )}
     </main>
   );
 }
 
-function HomeCard({
-  icon,
-  title,
-  description,
-  disabled,
-  disabledHint,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-  disabled?: boolean;
-  disabledHint?: string;
-  onClick?: () => void;
-}) {
+const HomeCard = forwardRef<
+  HTMLButtonElement,
+  {
+    icon: React.ReactNode;
+    title: string;
+    description: string;
+    disabled?: boolean;
+    disabledHint?: string;
+    onClick?: () => void;
+  }
+>(function HomeCard(
+  { icon, title, description, disabled, disabledHint, onClick },
+  ref,
+) {
   return (
     <button
+      ref={ref}
       type="button"
       disabled={disabled}
       onClick={onClick}
@@ -184,7 +268,7 @@ function HomeCard({
       )}
     </button>
   );
-}
+});
 
 const RECENT_LIMIT = 3;
 
